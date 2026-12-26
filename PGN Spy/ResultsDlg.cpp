@@ -312,8 +312,9 @@ void CResultsDlg::CalculateStats()
          }
          if (pPosition->IsWinningPosition(m_vAnalysisSettings.m_iEqualPositionThreshold, m_vAnalysisSettings.m_iLosingThreshold))
             m_vWinningPositions.AddPosition(*pPosition, m_vAnalysisSettings);
-         if (!pPosition->IsExcludedPosition(m_vAnalysisSettings.m_iLosingThreshold) &&
-            (pPosition->m_bWhite && bFoundLosingPositionWhite) || (!pPosition->m_bWhite && bFoundLosingPositionBlack))
+         const bool bFoundLosingPosition = pPosition->m_bWhite ?
+            bFoundLosingPositionWhite : bFoundLosingPositionBlack;
+         if (bFoundLosingPosition && !pPosition->IsExcludedPosition(m_vAnalysisSettings.m_iLosingThreshold))
          {
             //if we've found a losing position and we're not now in a totally dead position, we've got a
             //post-losing position, useful for catching someone who cheats to save a lost game.
