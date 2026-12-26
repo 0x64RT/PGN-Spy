@@ -33,16 +33,18 @@
 #include <unistd.h>
 #else
 #include "stdafx.h"
-#include <atlstr.h>
 #include <windows.h>
 #endif
 
+#include <chrono>
 #include <string>
 #include <map>
 
 using namespace std;
 
 class Engine {
+    using Clock = std::chrono::steady_clock;
+
 public:
 
     Engine(const string& engineName) {
@@ -54,52 +56,39 @@ public:
     virtual ~Engine() {
     }
 
-    bool checkIsReady(void);
     string getResponse(bool& eof);
     void clearHash(void);
     void go(void);
     void stop(void);
-    bool initEngine(int variations, int searchDepth, int searchMaxTime, int searchMinTime,
-            map<string, string>& options);
+    bool initEngine(int variations, const map<string, string>& options);
     void quitEngine(void);
     void searchMoves(const string& moves);
-    void send(const string& str);
-    void send(const char *str);
     void setPosition(const string& moves, const string& fenstring);
-    void setFENPosition(const string& fenstring, const string& moves);
-    void setOption(const string& name, const string& value);
-    void setOption(const string& name, int value);
-    void setOptions(map<string, string>& options);
-
-    inline void startNewGame(void) {
-        send("ucinewgame");
-        checkIsReady();
-    }
-    bool waitForResponse(const char *str);
+    bool startNewGame(void);
 
 private:
+    bool startEngine(const string& engineName);
+    void send(const string& command);
+    void setOption(const string& name, const string& value);
+    void readOption(std::istream& response);
+    bool waitForResponse(const char *expected, bool collectOptions = false);
+    string getResponse(bool& eof, Clock::time_point deadline);
+    int readResponseChunk(char *chunk, int capacity, Clock::time_point deadline);
+
+    // Keep the advertised spelling when matching option names case-insensitively.
+    map<string, string> supportedOptions;
+    string responseBuffer;
 #ifdef __unix__
     // The PID of the engine process.
     pid_t enginePID;
     // Communication to and from the engine.
     FILE *toEngine, *fromEngine;
 #else
-	HANDLE writeToEngine;
-	HANDLE readFromEngine;
-#endif
-
-#ifdef _DEBUG
-    string communications;
-#endif
-    // The number of variations to analyse.
-    int variations;
-    // The depth to analyse.
-    int searchDepth;
-    int searchMaxTime;
-    int searchMinTime;
+    HANDLE writeToEngine;
+    HANDLE readFromEngine;
     HANDLE hEngineMonitor;
+#endif
 
-    bool startEngine(const string&);
 };
 
 #endif

@@ -24,278 +24,256 @@
 */
 
 #include "engine.h"
+
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <sstream>
-#include <string.h>
-#include <stdlib.h>
 
 #include "utils.h"
 
-DWORD WINAPI EngineMonitor(_In_ LPVOID lpParameter);
-bool g_bEngineClosed = false;
-int g_iResponseCount = 0;
-bool g_bWaitingForResponse = false;
-Engine *g_eEngineForMonitor = NULL;
+#ifdef __unix__
+#include <poll.h>
+#else
+#include <atomic>
+
+static DWORD WINAPI monitorEngine(LPVOID engineProcess);
+static std::atomic<bool> engineClosing(false);
+static std::atomic<unsigned> responseCount(0);
+static std::atomic<bool> waitingForResponse(false);
+
+/*
+ * Only the engine's end of each pipe should survive CreateProcess.
+ */
+static bool createEnginePipe(HANDLE& reader, HANDLE& writer, bool parentReads) {
+    SECURITY_ATTRIBUTES security = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
+    if (!CreatePipe(&reader, &writer, &security, 0)) {
+        return false;
+    }
+    const HANDLE parentEnd = parentReads ? reader : writer;
+    if (!SetHandleInformation(parentEnd, HANDLE_FLAG_INHERIT, 0)) {
+        CloseHandle(reader);
+        CloseHandle(writer);
+        return false;
+    }
+    return true;
+}
+#endif
+
+static string optionKey(string name) {
+    for (char& ch : name) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return name;
+}
 
 void Engine::clearHash(void) {
-   stringstream ss;
-   ss << "setoption name clear hash";
-   send(ss.str());
+    const auto option = supportedOptions.find("clear hash");
+    if (option != supportedOptions.end()) {
+        // Clear Hash is a UCI button and takes no value.
+        send("setoption name " + option->second);
+    }
 }
 
 void Engine::go(void) {
-   stringstream ss;
-   ss << "go infinite";
-   //    ss << "go depth " << searchDepth;
-   send(ss.str());
+    send("go infinite");
 }
 
 void Engine::stop(void) {
-    stringstream ss;
-    ss << "stop";
-    send(ss.str());
+    send("stop");
 }
 
 void Engine::setPosition(const string& moves, const string& fenstring) {
-    if(fenstring.length() == 0) {
-      send("position startpos moves " + moves);
+    string command = fenstring.empty() ? "position startpos" : "position fen " + fenstring;
+    if (!moves.empty()) {
+        command += " moves " + moves;
     }
-    else {
-        setFENPosition(fenstring, moves);
-    }
+    send(command);
 }
 
-void Engine::setFENPosition(const string& fenstring, const string& moves) {
-    stringstream ss;
-    ss << "position fen " << fenstring << " moves " + moves;
-    send(ss.str());
-}
-
-/*
- * Send a setoption command to the engine using the
- * given name and value.
- */
 void Engine::setOption(const string& name, const string& value) {
-    stringstream ss;
-    ss << "setoption name " << name << " value " << value;
-    send(ss.str());
-}
-
-/*
- * Send a setoption command to the engine using the
- * given name and value.
- */
-void Engine::setOption(const string& name, int value) {
-    stringstream ss;
-    ss << value;
-    setOption(name, ss.str());
-}
-
-void Engine::setOptions(map<string, string>& options) {
-    map<string, string>::iterator it;
-    for (it = options.begin(); it != options.end(); it++) {
-        setOption(it->first, it->second);
+    const auto option = supportedOptions.find(optionKey(name));
+    if (option != supportedOptions.end()) {
+        send("setoption name " + option->second + " value " + value);
     }
 }
 
-/*
- * Search with the given moves.
- */
 void Engine::searchMoves(const string& moves) {
-    stringstream ss;
-    ss << "go infinite searchmoves " + moves;
-//    ss << "go depth " << searchDepth << " searchmoves " + moves;
-    send(ss.str());
+    send("go infinite searchmoves " + moves);
 }
 
 /*
- * Initialise the UCI engine.
- * Return true if intialised ok; false otherwise.
+ * Collect the options the engine advertises before sending settings.
  */
-bool Engine::initEngine(int variations, int searchDepth, int searchMaxTime, int searchMinTime,
-        map<string, string>& options) {
-    this->variations = variations;
-    this->searchDepth = searchDepth;
-    this->searchMaxTime = searchMaxTime;
-    this->searchMinTime = searchMinTime;
-
-	send("uci");
-    if (waitForResponse("uciok")) {
-        // Set default options.
-        setOption("UCI_AnalyseMode", "true");
-        setOption("MultiPV", variations);
-
-        // Set command-line options.
-        setOptions(options);
-
-        startNewGame();
-        return checkIsReady();
-    } else {
+bool Engine::initEngine(int variations, const map<string, string>& options) {
+    send("uci");
+    if (!waitForResponse("uciok", true)) {
+        cerr << "The engine did not respond with uciok." << endl;
         return false;
     }
+
+    setOption("UCI_AnalyseMode", "true");
+    setOption("MultiPV", std::to_string(variations));
+    for (const auto& option : options) {
+        setOption(option.first, option.second);
+    }
+    return startNewGame();
 }
 
 /*
- * Check that the engine is ready.
+ * Synchronize after ucinewgame so the engine has finished resetting its state.
  */
-bool Engine::checkIsReady(void) {
+bool Engine::startNewGame(void) {
+    send("ucinewgame");
     send("isready");
-
-    bool eof = false;
-    string response = getResponse(eof);
-    return !eof && response.compare("readyok") == 0;
+    if (!waitForResponse("readyok")) {
+        cerr << "The engine did not respond with readyok." << endl;
+        return false;
+    }
+    return true;
 }
 
 void Engine::quitEngine(void) {
-    CloseHandle(hEngineMonitor);
-    g_bEngineClosed = true;
-    g_eEngineForMonitor = NULL;
-
+#ifndef __unix__
+    engineClosing = true;
+#endif
     send("quit");
-}
-
-/*
- * Send the given string to the engine.
- */
-void Engine::send(const string &str) {
-    send(str.c_str());
-}
-
-/*
- * Send the given string to the engine.
- */
-void Engine::send(const char *str) {
-	//cout << "# Send: " << str << endl;
 #ifdef __unix__
-    fprintf(toEngine, "%s\n", str);
+    fclose(toEngine);
+    fclose(fromEngine);
+#else
+    CloseHandle(writeToEngine);
+    CloseHandle(readFromEngine);
+    CloseHandle(hEngineMonitor);
+#endif
+}
+
+void Engine::send(const string& command) {
+#ifdef __unix__
+    fprintf(toEngine, "%s\n", command.c_str());
     fflush(toEngine);
 #else
-	DWORD dwWritten;
-	BOOL bSuccess = FALSE;
-
-   bSuccess = WriteFile(writeToEngine, str, strlen(str), &dwWritten, NULL);
-	if (bSuccess) {
-		static const char *newl = "\n";
-		bSuccess |= WriteFile(writeToEngine, newl, strlen(newl), &dwWritten, NULL);
-	}
-
-#ifdef _DEBUG
-   communications.append("\nAnalyser:\t");
-   communications.append(str);
-#endif
+    const string line = command + '\n';
+    DWORD bytesWritten;
+    WriteFile(writeToEngine, line.data(), static_cast<DWORD>(line.size()), &bytesWritten, NULL);
 #endif
 }
 
 /*
- * Wait for the given response from the engine.
- * Return true on success or false on failure (EOF).
+ * Read the name from an "option name ... type ..." response.
+ * Option names such as Clear Hash can contain spaces.
  */
-bool Engine::waitForResponse(const char *str) {
+void Engine::readOption(std::istream& response) {
+    string token;
+    if (!(response >> token) || token != "name") {
+        return;
+    }
+
+    string name;
+    while (response >> token && token != "type") {
+        if (!name.empty()) {
+            name += ' ';
+        }
+        name += token;
+    }
+    if (!name.empty() && token == "type") {
+        supportedOptions[optionKey(name)] = name;
+    }
+}
+
+/*
+ * Ignore diagnostics while waiting for uciok or readyok. Use one deadline for
+ * the complete exchange so repeated diagnostics cannot prolong the wait.
+ */
+bool Engine::waitForResponse(const char *expected, bool collectOptions) {
+    const auto deadline = Clock::now() + std::chrono::seconds(30);
     bool eof = false;
-    string response;
-    do {
-        response = getResponse(eof);
-    } while (strcmp(str, response.c_str()) != 0 && !eof);
-    return strcmp(str, response.c_str()) == 0;
+    while (Clock::now() < deadline) {
+        istringstream response(getResponse(eof, deadline));
+        if (eof) {
+            break;
+        }
+
+        string token;
+        response >> token;
+        if (token == expected) {
+            return true;
+        }
+        if (collectOptions && token == "option") {
+            readOption(response);
+        }
+    }
+    return false;
+}
+
+string Engine::getResponse(bool& eof) {
+    return getResponse(eof, Clock::time_point::max());
 }
 
 /*
- * Read and return a single line of response from the engine.
- * Set eof if the end of file is reached.
+ * A pipe read can return part of a line or several lines at once. Keep unread
+ * bytes for the next call and accept both Unix and Windows line endings.
  */
-string Engine::getResponse(bool& eof) {
-	const int MAXBUFF = 1000;
-	// Since the reads are not guaranteed to be line-based, buffer retains
-	// text read but not returned on a previous call.
-    static char buffer[MAXBUFF + 1] = "";
-	// What is returned.
-    string result;
-    bool endOfLine = false;
-	//cout << "# get response" << endl;
-	eof = false;
-	while (!endOfLine && !eof) {
-		if (*buffer == '\0') {
-			// Nothing left from the previous read.
-#if __unix__
-			char *readResult = fgets(buffer, MAXBUFF, fromEngine);
-			if (readResult == NULL) {
-				eof = true;
-			}
-#else
-
-#ifdef _DEBUG
-         DWORD bytesAvailable;
-         do 
-         {
-            PeekNamedPipe(readFromEngine, NULL, NULL, NULL, &bytesAvailable, NULL);
-            if (bytesAvailable > 0)
-               break;
-
-            if (false)
-            {
-               HANDLE engineLog;
-               engineLog = CreateFile("C:\\Source\\Other NonWork\\engine.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-
-               DWORD bytesWritten;
-               for (unsigned int i = 0; i < communications.length(); i++)
-                  WriteFile(engineLog, &communications[i], 1, &bytesWritten, NULL);
-               CloseHandle(engineLog);
+string Engine::getResponse(bool& eof, Clock::time_point deadline) {
+    eof = false;
+    while (Clock::now() < deadline) {
+        const auto lineEnd = responseBuffer.find_first_of("\r\n");
+        if (lineEnd != string::npos) {
+            string line = responseBuffer.substr(0, lineEnd);
+            responseBuffer.erase(0, lineEnd + 1);
+            if (!line.empty()) {
+                return line;
             }
-            Sleep(10);
-         } while (bytesAvailable == 0);
-#endif
-         DWORD bytesRead;
-         g_bWaitingForResponse = true;
-         DWORD success = ReadFile(readFromEngine, buffer, MAXBUFF, &bytesRead, NULL);
-         g_bWaitingForResponse = false;
-         g_iResponseCount++;
-         buffer[bytesRead] = '\0';
-         eof = !success || bytesRead == 0;
-#endif
-		}
-		if (!eof) {
-			// Look for the end of the line, which might not have been read.
-			// NB: There is a boundary error possible here, where a \n\r combination
-			// is split across two reads. If that happens then the second char will be
-			// treated as a spurious blank line.
-			int index = 0;
-			char ch = buffer[index];
-			while (ch != '\0' && ch != '\n' && ch != '\r') {
-				index++;
-				ch = buffer[index];
-			}
-			if (ch == '\n' || ch == '\r') {
-				endOfLine = true;
-				buffer[index] = '\0';
-				index++;
-				char nextChar = buffer[index];
-				if (nextChar == '\n' || nextChar == '\r') {
-					index++;
-				}
-			}
-			// Concatenate up to the end of line, or everything if not
-			// at the end of the line.
-			result += buffer;
-			// Retain any left.
-			if (endOfLine) {
+            continue;
+        }
+
+        char chunk[4096];
+        const int bytesRead = readResponseChunk(chunk, sizeof(chunk), deadline);
+        if (bytesRead <= 0) {
+            break;
+        }
+        responseBuffer.append(chunk, bytesRead);
+    }
+    eof = true;
+    return "";
+}
+
+/*
+ * Read from the engine's pipe. Only handshake reads have a deadline.
+ */
+int Engine::readResponseChunk(char *chunk, int capacity, Clock::time_point deadline) {
 #ifdef __unix__
-				strcpy(buffer, &buffer[index]);
+    const int engineOutput = fileno(fromEngine);
+    if (deadline != Clock::time_point::max()) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - Clock::now()).count();
+        pollfd pipe = { engineOutput, POLLIN, 0 };
+        if (remaining <= 0 || poll(&pipe, 1, static_cast<int>(remaining)) <= 0) {
+            return 0;
+        }
+    }
+    return static_cast<int>(read(engineOutput, chunk, capacity));
 #else
-				strcpy_s(buffer, &buffer[index]);
+    if (deadline != Clock::time_point::max()) {
+        // Anonymous pipes are blocking. Check for input before calling ReadFile.
+        DWORD available = 0;
+        while (Clock::now() < deadline &&
+               PeekNamedPipe(readFromEngine, NULL, 0, NULL, &available, NULL) &&
+               available == 0) {
+            Sleep(10);
+        }
+        if (available == 0) {
+            return 0;
+        }
+    }
+
+    DWORD bytesRead = 0;
+    waitingForResponse = true;
+    const BOOL success = ReadFile(readFromEngine, chunk, capacity, &bytesRead, NULL);
+    ++responseCount;
+    waitingForResponse = false;
+    return success ? static_cast<int>(bytesRead) : 0;
 #endif
-			}
-			else {
-				*buffer = '\0';
-			}
-		}
-	}
-	if (!eof) {
-		//cout << "# [" << result << "]" << endl;
-	}
-#ifdef _DEBUG
-    communications.append("\nEngine:\t");
-    communications.append(result);
-#endif
-	return result;
 }
 
 #ifdef __unix__
@@ -352,163 +330,109 @@ bool Engine::startEngine(const string& engineName) {
             return true;
     }
 #else
-	/* The windows version of startEngine is heavily based on the code found in the article,
-	 * "Creating a Child Process with Redirected Input and Output"
-	 * at http://msdn.microsoft.com/en-us/library/windows/desktop/ms682499%28v=vs.85%29.aspx
-	*/
-	SECURITY_ATTRIBUTES saAttr;
+    HANDLE childOutput;
+    HANDLE childInput;
+    if (!createEnginePipe(readFromEngine, childOutput, true)) {
+        cerr << "Failed to create the pipe for reading from the engine." << endl;
+        return false;
+    }
+    if (!createEnginePipe(childInput, writeToEngine, false)) {
+        CloseHandle(readFromEngine);
+        CloseHandle(childOutput);
+        cerr << "Failed to create the pipe for writing to the engine." << endl;
+        return false;
+    }
 
-	// Set the bInheritHandle flag so pipe handles are inherited. 
+    STARTUPINFOA startup = {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = childInput;
+    startup.hStdOutput = childOutput;
+    startup.hStdError = childOutput;
 
-	saAttr.nLength = sizeof(SECURITY_ATTRIBUTES);
-	saAttr.bInheritHandle = TRUE;
-	saAttr.lpSecurityDescriptor = NULL;
+    // Quote the executable path so engines can be installed in paths with spaces.
+    string commandLine = "\"" + engineName + "\"";
+    PROCESS_INFORMATION process = {};
+    const BOOL started = CreateProcessA(NULL, &commandLine[0], NULL, NULL, TRUE, 0,
+        NULL, NULL, &startup, &process);
+    const DWORD launchError = started ? ERROR_SUCCESS : GetLastError();
 
-	// Create a pipe for the child process's STDOUT. 
-	HANDLE unusedChildStdinRead, unusedChildStdoutWrite;
+    // The parent must release both child handles so a stopped engine produces EOF.
+    CloseHandle(childInput);
+    CloseHandle(childOutput);
 
-	if (!CreatePipe(&readFromEngine, &unusedChildStdoutWrite, &saAttr, 0)) {
-		cerr << "Failed to create the pipe for reading from the engine." << endl;
-		return false;
-	}
+    if (!started) {
+        CloseHandle(readFromEngine);
+        CloseHandle(writeToEngine);
+        cerr << "Failed to create the process: " << engineName
+             << " (Windows error " << launchError << ")." << endl;
+        return false;
+    }
 
-	// Ensure the read handle to the pipe for STDOUT is not inherited.
-
-	if (!SetHandleInformation(readFromEngine, HANDLE_FLAG_INHERIT, 0)) {
-		cerr << "Failed to set up the file handle to read from the engine." << endl;
-		return false;
-	}
-
-	// Create a pipe for the child process's STDIN. 
-
-	if (!CreatePipe(&unusedChildStdinRead, &writeToEngine, &saAttr, 0)) {
-		cerr << "Failed to set up the file handle to write to the engine." << endl;
-		return false;
-	}
-
-	// Ensure the write handle to the pipe for STDIN is not inherited. 
-
-	if (!SetHandleInformation(writeToEngine, HANDLE_FLAG_INHERIT, 0)){
-		cerr << "Failed to create the pipe for writing to the engine." << endl;
-		return false;
-	}
-
-	// Create the child process. 
-	PROCESS_INFORMATION piProcInfo;
-	STARTUPINFO siStartInfo;
-	BOOL bSuccess = FALSE;
-
-	// Set up members of the PROCESS_INFORMATION structure. 
-
-	ZeroMemory(&piProcInfo, sizeof(PROCESS_INFORMATION));
-
-	// Set up members of the STARTUPINFO structure. 
-	// This structure specifies the STDIN and STDOUT handles for redirection.
-
-	ZeroMemory(&siStartInfo, sizeof(STARTUPINFO));
-	siStartInfo.cb = sizeof(STARTUPINFO);
-	siStartInfo.hStdError = unusedChildStdoutWrite;
-	siStartInfo.hStdOutput = unusedChildStdoutWrite;
-	siStartInfo.hStdInput = unusedChildStdinRead;
-	siStartInfo.dwFlags |= STARTF_USESTDHANDLES;
-
-	// Create the child process. 
-	CA2T commandLine(engineName.c_str());
-	bSuccess = CreateProcess(NULL,
-		commandLine,     // command line 
-		NULL,          // process security attributes 
-		NULL,          // primary thread security attributes 
-		TRUE,          // handles are inherited 
-		0,             // creation flags 
-		NULL,          // use parent's environment 
-		NULL,          // use parent's current directory 
-		&siStartInfo,  // STARTUPINFO pointer 
-		&piProcInfo);  // receives PROCESS_INFORMATION 
-
-	// If an error occurs, exit the application. 
-	if (!bSuccess) {
-		cerr << "Failed to create the process: " << engineName << endl;
-		return false;
-	}
-	else
-	{
-		// Close handles to the child process and its primary thread.
-		// Some applications might keep these handles to monitor the status
-		// of the child process, for example. 
-
-//		CloseHandle(piProcInfo.hProcess);
-		CloseHandle(piProcInfo.hThread);
-	}
-
-   SECURITY_ATTRIBUTES saThreadAttrib;
-   saThreadAttrib.bInheritHandle = TRUE;
-   saThreadAttrib.nLength = sizeof(SECURITY_ATTRIBUTES);
-   saThreadAttrib.lpSecurityDescriptor = NULL;
-   DWORD dwThreadID;
-//   Sleep(30000); //to allow attaching the debugger
-   hEngineMonitor = CreateThread(&saThreadAttrib, 0, &EngineMonitor, piProcInfo.hProcess, 0, &dwThreadID);
-
-#ifdef _DEBUG
-   communications = "";
+    CloseHandle(process.hThread);
+    hEngineMonitor = CreateThread(NULL, 0, monitorEngine, process.hProcess, 0, NULL);
+    if (!hEngineMonitor) {
+        TerminateProcess(process.hProcess, 1);
+        CloseHandle(process.hProcess);
+        CloseHandle(readFromEngine);
+        CloseHandle(writeToEngine);
+        cerr << "Failed to start the engine monitor." << endl;
+        return false;
+    }
+    return true;
 #endif
-
-#endif
-   return true;
 }
 
-DWORD WINAPI EngineMonitor(_In_ LPVOID lpParameter)
-{
-//   Sleep(30000); //to allow attaching the debugger
-   int iPrevResponseCount = 0;
-   HANDLE hEngineProcess = lpParameter;
-   int iEngineLockedCount = 0;
-   while (!g_bEngineClosed)
-   {
-      if (WaitForSingleObject(hEngineProcess, 5000) == WAIT_OBJECT_0)
-      {
-         //sleep for two seconds in case the engine closed legitimately; if so, this will give
-         //the main thread plenty of time to set g_bEngineClosed
-         Sleep(2000);
-         break;
-      }
-      else if (g_bWaitingForResponse && iPrevResponseCount == g_iResponseCount)
-      {
-         //if we've been waiting for a response from the engine, wait until it's been locked for 60 seconds
-         //before we assume it's unresponsive and kill it
-         iEngineLockedCount++;
-         if (iEngineLockedCount > 20)
-            g_eEngineForMonitor->quitEngine();
-      }
-      else
-      {
-         //Engine is responding normally, reset locked count
-         iEngineLockedCount = 0;
-      }
-      iPrevResponseCount = g_iResponseCount;
+#ifndef __unix__
+/*
+ * Watch for engine exits and stalled reads. The GUI sends "cancel" on stdin.
+ */
+static DWORD WINAPI monitorEngine(LPVOID engineProcess) {
+    const DWORD pollIntervalMs = 5000;
+    const int maxIdlePolls = 20;
+    unsigned previousCount = 0;
+    int idlePolls = 0;
+    const HANDLE analyserInput = GetStdHandle(STD_INPUT_HANDLE);
 
-      HANDLE hStdIn = GetStdHandle(STD_INPUT_HANDLE);
-      DWORD dwBytesAvailable = 0;
-      PeekNamedPipe(hStdIn, NULL, NULL, NULL, &dwBytesAvailable, NULL);
-      if (dwBytesAvailable > 0)
-      {
-         static char buffer[500] = "";
-         DWORD dwBytesToRead = (dwBytesAvailable > 500) ? 500 : dwBytesAvailable;
-         DWORD bytesRead;
-         DWORD success = ReadFile(hStdIn, buffer, dwBytesToRead, &bytesRead, NULL);
-         if (strstr(buffer, "cancel") != NULL)
-         {
-            if (!g_bEngineClosed)
-               TerminateProcess(hEngineProcess, 0);
-//                g_eEngineForMonitor->quitEngine();
-            ExitProcess(0);
-         }
-      }
-   }
-   CloseHandle(hEngineProcess);
-   if (!g_bEngineClosed)
-   {
-      //engine closed unexpectedly; exit process instead of letting the main process hang waiting for a response
-      ExitProcess(1);
-   }
-   return 0;
+    while (!engineClosing) {
+        if (WaitForSingleObject(engineProcess, pollIntervalMs) == WAIT_OBJECT_0) {
+            // Give the analyser time to handle EOF and close normally.
+            Sleep(2000);
+            break;
+        }
+        if (engineClosing) {
+            break;
+        }
+
+        const unsigned currentCount = responseCount.load();
+        if (waitingForResponse && currentCount == previousCount) {
+            if (++idlePolls > maxIdlePolls) {
+                TerminateProcess(engineProcess, 1);
+                break;
+            }
+        } else {
+            idlePolls = 0;
+        }
+        previousCount = currentCount;
+
+        DWORD available = 0;
+        if (PeekNamedPipe(analyserInput, NULL, 0, NULL, &available, NULL) && available > 0) {
+            char command[501] = {};
+            const DWORD capacity = sizeof(command) - 1;
+            const DWORD toRead = available < capacity ? available : capacity;
+            DWORD bytesRead = 0;
+            if (ReadFile(analyserInput, command, toRead, &bytesRead, NULL) &&
+                strstr(command, "cancel") != NULL) {
+                TerminateProcess(engineProcess, 0);
+                ExitProcess(0);
+            }
+        }
+    }
+
+    CloseHandle(engineProcess);
+    if (!engineClosing) {
+        ExitProcess(1);
+    }
+    return 0;
 }
+#endif

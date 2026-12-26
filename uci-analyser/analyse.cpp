@@ -24,6 +24,7 @@
 */
 
 #include <fstream>
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -44,10 +45,11 @@ static const char *VERSION = "2014.06.02";
 // The length of algebraic moves expected by a UCI engine.
 #define ALGEBRAIC_MOVELEN 4
 
-void extractInfo(string& info, vector<string> infoTokens, int searchDepth, int searchMaxTime, int searchMinTime, bool engineStopped, bool &reachedDepth, bool &beingMated, bool &engineCouldBeStuck);
+bool extractInfo(const string& info, const vector<string>& tokens, bool engineStopped,
+        bool& sawMultipleVariations);
 bool readGame(istream &movestream, vector<string> &movelist,
               string& fenstring, int& bookDepth);
-void sendGame(vector<string> &movelist, const string& fenstring, int bookDepth);
+bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth);
 void tokenise(string &text, vector<string> &tokens);
 
 void clearEvaluations(void);
@@ -57,7 +59,7 @@ bool processMovesFile(const string& movesFile);
 bool processStdin(void);
 bool runEngine(vector<string> files);
 void outputTag(const string& tagLine);
-void saveEvaluation(Evaluation *ev, const string& info);
+void saveEvaluation(Evaluation *ev);
 bool haveEvaluationForMove(const string &move);
 bool showEvaluationsForMove(const string &move, bool white);
 bool annotateMove(const string &playedMove);
@@ -254,7 +256,7 @@ bool runEngine(vector<string> files) {
     bool ok = true;
     try {
         engine = new Engine(engineName);
-        if (engine->initEngine(numVariations, searchDepth, searchMaxTime, searchMinTime, engineOptions)) {
+        if (engine->initEngine(numVariations, engineOptions)) {
 	    cout << "<gamelist>" << endl;
             if (files.size() > 0) {
                 // Process each file of moves.
@@ -303,7 +305,9 @@ bool processMovesFile(const string& movesFile) {
 	string fenstring;
 	int bookDepth;
         while (readGame(movestream, moves, fenstring, bookDepth)) {
-            sendGame(moves, fenstring, bookDepth);
+            if (!sendGame(moves, fenstring, bookDepth)) {
+                return false;
+            }
         }
         movestream.close();
         return true;
@@ -321,7 +325,9 @@ bool processStdin(void) {
     string fenstring;
     int bookDepth;
     while (readGame(cin, moves, fenstring, bookDepth)) {
-        sendGame(moves, fenstring, bookDepth);
+        if (!sendGame(moves, fenstring, bookDepth)) {
+            return false;
+        }
     }
     return true;
 }
@@ -447,7 +453,7 @@ bool readGame(istream &movestream, vector<string> &movelist,
 /*
  * Send the moves of a game, one by one, to the engine.
  */
-void sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) {
+bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) {
     if (annotate) {
         cout << "<annotation>" << endl;
     } else {
@@ -459,7 +465,9 @@ void sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
                 "variations = \"" << numVariations << "\" " <<
                 ">" << endl;
     }
-    engine->startNewGame();
+    if (!engine->startNewGame()) {
+        return false;
+    }
 
     // Don't include the result.
     int numMoves = movelist.size() - 1;
@@ -548,60 +556,63 @@ void sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
         cout << "</analysis>" << endl;
     }
     cout << "</game>" << endl;
+    return true;
 }
 
 /*
- * Extract the information from an info line returned
- * by the engine.
+ * Save a complete UCI evaluation when it meets the search limits.
+ * Engines can omit multipv when reporting a single principal variation.
  */
-void extractInfo(string &info, vector<string> infoTokens, int searchDepth, int searchMaxTime, int searchMinTime, bool engineStopped, bool &reachedDepth, bool &beingMated, bool &engineCouldBeStuck) {
-    reachedDepth = false;
-    ASSERT_IS("info", infoTokens[0]);
-    if (info.find("multipv ") != string::npos) {
-        int numTokens = infoTokens.size();
-        int t = 1;
-        while (t < numTokens && infoTokens[t] != "depth") {
-            t++;
-        }
-        int i = 1;
-        while (i < numTokens && infoTokens[i] != "time") {
-            i++;
-        }
-        int multipvIndex = 1, multipv;
-        while (multipvIndex +1 < numTokens && infoTokens[multipvIndex] != "multipv")
-           multipvIndex++;
-        multipv = atoi(infoTokens[multipvIndex + 1].c_str());
-        if (multipv != 1)
-           engineCouldBeStuck = false; //if we're stuck, we only ever report one variation
-        if (info.find("mate") != string::npos)
-        {
-           //there's a forced mate; check if it's happening to us on our best move
-           int mate = 1;
-           while (mate+1 < numTokens && infoTokens[mate] != "mate")
-              mate++;
-           if (multipv == 1 && atoi(infoTokens[mate + 1].c_str()) < 0)
-              beingMated = true;
-        }
-        if (t < numTokens) {
-            int depth = strToInt(infoTokens[t + 1]);
-            int time = strToInt(infoTokens[i + 1]);
-            bool engineStuck = engineCouldBeStuck && depth > 50; //if we've at depth 50 and never been given another variation, assume engine's stuck and bail out
-            if (!engineStuck && depth > 30 && time < 1000)
-               engineStuck = true; //if we reach depth 30 in under a second, we probably have some very forced lines, which tends to mean we get stuck
-            if (!engineStopped)
-            {
-                //if the engine hasn't been stopped, don't save results until the right time/depth settings are reached
-                //if the engine has been stopped, save results even if this line hasn't reached the right depth
-                if (time < searchMinTime && !beingMated && !engineStuck)
-                    return; //keep searching at least until we hit min time - unless we're mated by force or engine's stuck
-                if (depth < searchDepth && time <= searchMaxTime && !beingMated && !engineStuck)
-                    return; //keep searching until we hit either search depth or max time - unless we're mated by force or engine's stuck
-            }
-            reachedDepth = true;
-            Evaluation *ev = new Evaluation(infoTokens, info);
-            saveEvaluation(ev, info);
-        }
+bool extractInfo(const string& info, const vector<string>& tokens, bool engineStopped,
+        bool& sawMultipleVariations) {
+    if (tokens.size() < 2 || tokens[1] == "string") {
+        return false;
     }
+
+    const auto fields = tokens.begin() + 1;
+    const auto pv = find(fields, tokens.end(), "pv");
+    if (pv == tokens.end() || pv + 1 == tokens.end()) {
+        return false;
+    }
+
+    // Only search the fields before pv, which is followed by the move list.
+    const auto depthField = find(fields, pv, "depth");
+    const auto timeField = find(fields, pv, "time");
+    const auto score = find(fields, pv, "score");
+    if (pv - depthField < 2 || pv - timeField < 2 || pv - score < 3) {
+        return false;
+    }
+
+    const bool isMateScore = score[1] == "mate";
+    if (!isMateScore && score[1] != "cp") {
+        return false;
+    }
+    // A bound on the mate score does not establish a forced mate.
+    if (isMateScore && (score[3] == "upperbound" || score[3] == "lowerbound")) {
+        return false;
+    }
+
+    const auto variation = find(fields, pv, "multipv");
+    const int variationNumber = pv - variation >= 2 ? strToInt(variation[1]) : 1;
+    if (variationNumber != 1) {
+        sawMultipleVariations = true;
+    }
+    const bool beingMated = variationNumber == 1 && isMateScore && strToInt(score[2]) < 0;
+
+    const int depth = strToInt(depthField[1]);
+    const int time = strToInt(timeField[1]);
+    const bool reachedSearchLimit = time >= searchMinTime &&
+        (depth >= searchDepth || time > searchMaxTime);
+
+    // In forced positions an engine can reach great depths without reporting alternatives.
+    const bool likelyForcedLine = (!sawMultipleVariations && depth > 50) ||
+        (depth > 30 && time < 1000);
+    if (!engineStopped && !beingMated && !likelyForcedLine && !reachedSearchLimit) {
+        return false;
+    }
+
+    saveEvaluation(new Evaluation(tokens, info));
+    return true;
 }
 
 /*
@@ -631,7 +642,7 @@ bool showEvaluationsForMove(const string &playedMove, bool white) {
     cout << playedMove << "</played>" << endl;
 
     cout << "<white>";
-    cout << (white) ? "1" : "0";
+    cout << (white ? '1' : '0');
     cout << "</white>" << endl;
 
     // Whether the playedMove was one of those evaluated.
@@ -747,7 +758,7 @@ void escapeForXML(string& str, const string& pattern, const string& escape_str)
 /*
  * Store the given evaluation in the evaluations array.
  */
-void saveEvaluation(Evaluation *ev, const string& info) {
+void saveEvaluation(Evaluation *ev) {
     bool inserted = false;
     vector<Evaluation *>::iterator it = evaluations.begin();
     // Look for an existing occurrence.
@@ -757,6 +768,7 @@ void saveEvaluation(Evaluation *ev, const string& info) {
     }
     if (it != evaluations.end()) {
         // Delete the previous one.
+        delete *it;
         evaluations.erase(it);
     }
     // Insert in decreasing order.
@@ -824,46 +836,36 @@ void saveEvaluation(Evaluation *ev, const string& info) {
 }
 
 /*
- * Obtain the evaluations from the engine.
- * Fill out the evaluations array.
+ * Collect evaluations until bestmove confirms the search has ended.
+ * Keep reading after stop because the engine can still report evaluations.
  */
 void obtainEvaluations() {
-    string reply;
     vector<string> tokens;
-    bool bestMoveFound = false;
-    bool beingMated = false;
-    bool engineCouldBeStuck = true; //when being mated by force or drawn by force, sometimes the engine gets stuck
-    bool eof = false;
+    bool sawMultipleVariations = false;
     bool engineStopped = false;
 
-    do {
-        reply = engine->getResponse(eof);
-        if (!eof) {
-            //skip currmovenumber lines
-            if (reply.find("currmovenumber") != string::npos)
-                continue;
-            if ((reply.find("upperbound") != string::npos || reply.find("lowerbound") != string::npos) && reply.find("mate") != string::npos)
-                //skip upperbound and lowerbound lines
-                continue;
-            // Break up the reply.
-            tokens.clear();
-            tokenise(reply, tokens);
-            if (tokens.size() > 0) {
-                string tokenType = tokens[0];
-                if (tokenType == "info") {
-                    bool reachedDepth = false;
-                    extractInfo(reply, tokens, searchDepth, searchMaxTime, searchMinTime, engineStopped, reachedDepth, beingMated, engineCouldBeStuck);
-                    if ((reachedDepth || beingMated) && !engineStopped)
-                    {
-                        engineStopped = true;
-                        engine->stop();
-                    }
-                } else if (tokenType == "bestmove") {
-                    bestMoveFound = true;
-                }
-            }
+    for (;;) {
+        bool eof = false;
+        string reply = engine->getResponse(eof);
+        if (eof) {
+            return;
         }
-    } while (!bestMoveFound && !eof);
+
+        tokens.clear();
+        tokenise(reply, tokens);
+        if (tokens.empty()) {
+            continue;
+        }
+        if (tokens[0] == "bestmove") {
+            return;
+        }
+        if (tokens[0] == "info" &&
+            extractInfo(reply, tokens, engineStopped, sawMultipleVariations) &&
+            !engineStopped) {
+            engine->stop();
+            engineStopped = true;
+        }
+    }
 }
 
 /*
@@ -887,10 +889,8 @@ void clearEvaluations(void) {
 void tokenise(string &text, vector<string> &tokens) {
     stringstream ss(text);
     string token;
-    while (getline(ss, token, ' ')) {
-        if (token != "") {
-            tokens.push_back(token);
-        }
+    while (ss >> token) {
+        tokens.push_back(token);
     }
 }
 
