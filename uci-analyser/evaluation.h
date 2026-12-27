@@ -37,13 +37,9 @@ using namespace std;
 class Evaluation
 {
   public:
-    Evaluation(const vector<string> &tokens, const string &info)
+    explicit Evaluation(const vector<string>& tokens)
     {
-        extractInfo(tokens, info);
-    }
-
-    virtual ~Evaluation()
-    {
+        extractInfo(tokens);
     }
 
     inline unsigned getVariation() const
@@ -81,7 +77,7 @@ class Evaluation
         return mateInMoves;
     }
 
-    inline string getFirstMove() const
+    inline const string& getFirstMove() const
     {
         return moves[0];
     }
@@ -93,27 +89,27 @@ class Evaluation
 
   private:
       // The variation number.
-      unsigned variation;
+      unsigned variation = 0;
       // The depth.
-      int depth;
+      int depth = 0;
       // The value in centi-pawns.
-      int cpValue;
+      int cpValue = 0;
       // This value is a lower bound.
-      bool lowerBound;
+      bool lowerBound = false;
       // This value is an upper bound.
-      bool upperBound;
+      bool upperBound = false;
       // The number of nodes.
-      int nodes;
+      int nodes = 0;
       // The time
       string time;
       // Whether the move gives forced mate.
-      bool forcedMate;
+      bool forcedMate = false;
       // Number of moves to mate (if forcedMate)
-      int mateInMoves;
+      int mateInMoves = 0;
       // The moves of the line being evaluated.
       vector<string> moves;
 
-      void extractInfo(const vector<string> &tokens, const string &info);
+      void extractInfo(const vector<string>& tokens);
 };
 
 #endif

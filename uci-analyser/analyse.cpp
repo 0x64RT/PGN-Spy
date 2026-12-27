@@ -29,6 +29,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <errno.h>
 #include <stdlib.h>
@@ -45,21 +46,19 @@ static const char *VERSION = "2014.06.02";
 // The length of algebraic moves expected by a UCI engine.
 #define ALGEBRAIC_MOVELEN 4
 
-bool extractInfo(const string& info, const vector<string>& tokens, bool engineStopped,
-        bool& sawMultipleVariations);
+bool extractInfo(const vector<string>& tokens, bool engineStopped, bool& sawMultipleVariations);
 bool readGame(istream &movestream, vector<string> &movelist,
               string& fenstring, int& bookDepth);
 bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth);
 void tokenise(string &text, vector<string> &tokens);
 
-void clearEvaluations(void);
 void escapeForXML(string& str, const string& pattern, const string& escape_str);
 void obtainEvaluations();
 bool processMovesFile(const string& movesFile);
 bool processStdin(void);
 bool runEngine(vector<string> files);
 void outputTag(const string& tagLine);
-void saveEvaluation(Evaluation *ev);
+void saveEvaluation(Evaluation evaluation);
 bool haveEvaluationForMove(const string &move);
 bool showEvaluationsForMove(const string &move, bool white);
 bool annotateMove(const string &playedMove);
@@ -67,7 +66,7 @@ void showUsage(const char *programName);
 bool isResult(const string& move);
 
 // Evaluations of the current move.
-static vector<Evaluation *> evaluations;
+static vector<Evaluation> evaluations;
 
 // Settable by arguments.
 static int defaultBookDepth = 8;
@@ -269,13 +268,13 @@ bool runEngine(vector<string> files) {
                         cerr << "Failed to process " << movesFile << endl;
                         ok = false;
                     }
-                    clearEvaluations();
+                    evaluations.clear();
                 }
             } else {
                 if (!processStdin()) {
                     ok = false;
                 }
-                clearEvaluations();
+                evaluations.clear();
             }
         } else {
             cerr << "Failed to initialise the chess engine." << endl;
@@ -520,7 +519,7 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
             engine->go();
 
             // Start with a fresh set of evaluations.
-            clearEvaluations();
+            evaluations.clear();
             obtainEvaluations();
 
             // Make sure we have an analysis for the played move.
@@ -563,8 +562,7 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
  * Save a complete UCI evaluation when it meets the search limits.
  * Engines can omit multipv when reporting a single principal variation.
  */
-bool extractInfo(const string& info, const vector<string>& tokens, bool engineStopped,
-        bool& sawMultipleVariations) {
+bool extractInfo(const vector<string>& tokens, bool engineStopped, bool& sawMultipleVariations) {
     if (tokens.size() < 2 || tokens[1] == "string") {
         return false;
     }
@@ -611,22 +609,18 @@ bool extractInfo(const string& info, const vector<string>& tokens, bool engineSt
         return false;
     }
 
-    saveEvaluation(new Evaluation(tokens, info));
+    saveEvaluation(Evaluation(tokens));
     return true;
 }
 
-/*
- * Do we have an evaluation for the played move?
- */
-bool haveEvaluationForMove(const string &move) {
-    for (vector<Evaluation *>::iterator it = evaluations.begin();
-            it != evaluations.end(); it++) {
-        const Evaluation *ev = *it;
-        if (ev->getFirstMove() == move) {
-            return true;
-        }
-    }
-    return false;
+static auto findEvaluationForMove(const string& move) {
+    return find_if(evaluations.begin(), evaluations.end(), [&move](const Evaluation& evaluation) {
+        return evaluation.getFirstMove() == move;
+    });
+}
+
+bool haveEvaluationForMove(const string& move) {
+    return findEvaluationForMove(move) != evaluations.end();
 }
 
 /*
@@ -636,10 +630,7 @@ bool haveEvaluationForMove(const string &move) {
  */
 bool showEvaluationsForMove(const string &playedMove, bool white) {
     cout << "<move>" << endl;
-    cout << "<played";
-    // cout << " time = " << '"' << evaluations[0]->getTime() << '"' ;
-    cout << '>';
-    cout << playedMove << "</played>" << endl;
+    cout << "<played>" << playedMove << "</played>" << endl;
 
     cout << "<white>";
     cout << (white ? '1' : '0');
@@ -648,32 +639,27 @@ bool showEvaluationsForMove(const string &playedMove, bool white) {
     // Whether the playedMove was one of those evaluated.
     bool playedMoveEvaluated = false;
 
-    for (vector<Evaluation *>::iterator it = evaluations.begin();
-            it != evaluations.end(); it++) {
-        const Evaluation *ev = *it;
-        string firstMove = ev->getFirstMove();
-        if (ev != NULL) {
-            if (!annotate) {
-                cout << "<evaluation move = " << '"' << firstMove << '"';
-                cout << " depth = " << '"' << ev->getDepth() << '"';
-                cout << " time = " << '"' << ev->getTime() << '"';
-		cout << " value = " << '"';
-                if (ev->isForcedMate()) {
-                    cout << "mate " << ev->getNumMateMoves();
-                } else {
-                    cout << ev->getValue();
-                    if (ev->isLowerBound()) {
-                        cout << " L";
-                    } else if (ev->isUpperBound()) {
-                        cout << " U";
-                    }
+    for (const Evaluation& evaluation : evaluations) {
+        const string& firstMove = evaluation.getFirstMove();
+        if (!annotate) {
+            cout << "<evaluation move = " << '"' << firstMove << '"';
+            cout << " depth = " << '"' << evaluation.getDepth() << '"';
+            cout << " time = " << '"' << evaluation.getTime() << '"';
+            cout << " value = " << '"';
+            if (evaluation.isForcedMate()) {
+                cout << "mate " << evaluation.getNumMateMoves();
+            } else {
+                cout << evaluation.getValue();
+                if (evaluation.isLowerBound()) {
+                    cout << " L";
+                } else if (evaluation.isUpperBound()) {
+                    cout << " U";
                 }
-		cout << "\" />";
-                cout << endl;
             }
-            if (firstMove == playedMove) {
-                playedMoveEvaluated = true;
-            }
+            cout << "\" />" << endl;
+        }
+        if (firstMove == playedMove) {
+            playedMoveEvaluated = true;
         }
     }
     cout << "</move>" << endl;
@@ -685,33 +671,26 @@ bool showEvaluationsForMove(const string &playedMove, bool white) {
  * Return whether the played move was evaluated.
  */
 bool annotateMove(const string &playedMove) {
-    vector<Evaluation *>::iterator it = evaluations.begin();
-    while (it != evaluations.end() && (*it)->getFirstMove() != playedMove) {
-        it++;
+    const auto played = findEvaluationForMove(playedMove);
+    if (played == evaluations.end()) {
+        cout << endl;
+        return false;
     }
-    if (it != evaluations.end()) {
-        const Evaluation *ev = *it;
 
-        cout << playedMove << " ";
-        cout << "{ " << ev->getValue() << " } ";
+    cout << playedMove << " { " << played->getValue() << " } ";
 
-        // Print out the better alternative moves and their evaluations.
-        it = evaluations.begin();
-        int bestValue = (*it)->getValue();
-        do {
-            ev = *it;
-            if (ev->getFirstMove() != playedMove) {
-                cout << "( " << ev->getFirstMove() <<
-                        " { " << ev->getValue() << " }) ";
-            }
-            it++;
-        } while (it != evaluations.end() && (*it)->getValue() >= bestValue);
-	cout << endl;
-	return true;
-    } else {
-	cout << endl;
-	return false;
+    // Print the leading alternatives whose score is at least the first line's score.
+    const int bestValue = evaluations.front().getValue();
+    for (const Evaluation& evaluation : evaluations) {
+        if (evaluation.getValue() < bestValue) {
+            break;
+        }
+        if (evaluation.getFirstMove() != playedMove) {
+            cout << "( " << evaluation.getFirstMove() << " { " << evaluation.getValue() << " }) ";
+        }
     }
+    cout << endl;
+    return true;
 }
 
 /**
@@ -756,83 +735,42 @@ void escapeForXML(string& str, const string& pattern, const string& escape_str)
 }
 
 /*
- * Store the given evaluation in the evaluations array.
+ * Insert forced wins ahead of centipawn scores and forced losses behind them.
+ * Within each type of mate, prefer the fastest win or the slowest loss.
  */
-void saveEvaluation(Evaluation *ev) {
-    bool inserted = false;
-    vector<Evaluation *>::iterator it = evaluations.begin();
-    // Look for an existing occurrence.
-    const string& move = ev->getFirstMove();
-    while (it != evaluations.end() && (*it)->getFirstMove() != move) {
-        it++;
+static bool shouldInsertBefore(const Evaluation& candidate, const Evaluation& current) {
+    if (!candidate.isForcedMate() && !current.isForcedMate()) {
+        return candidate.getValue() > current.getValue();
     }
-    if (it != evaluations.end()) {
-        // Delete the previous one.
-        delete *it;
-        evaluations.erase(it);
+    if (!candidate.isForcedMate()) {
+        return current.getNumMateMoves() < 0;
     }
-    // Insert in decreasing order.
-    it = evaluations.begin();
-	while (!inserted && it != evaluations.end()) {
-        Evaluation *current = *it;
-        // Mating moves require special treatment.
-        // Can't just compare scores.
-        if (ev->isForcedMate() || current->isForcedMate()) {
-            bool insert_here = false;
-
-            if (ev->isForcedMate()) {
-                if (current->isForcedMate()) {
-                    // Both forced mate.
-                    bool ev_wins = ev->getNumMateMoves() >= 0;
-                    bool current_wins = current->getNumMateMoves() >= 0;
-                    if (ev_wins == current_wins) {
-                        // Both either win or lose.
-                        // Prefer shortest win or slowest loss.
-                        insert_here = ev->getNumMateMoves() <=
-                                current->getNumMateMoves();
-                    } else {
-                        if (ev_wins) {
-                            insert_here = true;
-                        } else {
-                            // Prefer the current win.
-                        }
-                    }
-                } else {
-                    // ev is forced but current is not.
-                    if (ev->getNumMateMoves() >= 0) {
-                        // Forced win.
-                        insert_here = true;
-                    } else {
-                        // Forced loss.
-                    }
-                }
-            } else {
-                // current is mate but ev is not.
-                if (current->getNumMateMoves() < 0) {
-                    // current is a forced loss, so prefer ev.
-                    insert_here = true;
-                } else {
-                    // current is a forced win.
-                }
-            }
-            if (insert_here) {
-                evaluations.insert(it, ev);
-                inserted = true;
-            }
-        } else if (ev->getValue() > current->getValue()) {
-            evaluations.insert(it, ev);
-            inserted = true;
-        } else {
-            // No insertion here.
-        }
-        if (!inserted) {
-            it++;
-        }
+    if (!current.isForcedMate()) {
+        return candidate.getNumMateMoves() >= 0;
     }
 
-    if (!inserted) {
-        evaluations.push_back(ev);
+    const int candidateMate = candidate.getNumMateMoves();
+    const int currentMate = current.getNumMateMoves();
+    const bool candidateWins = candidateMate >= 0;
+    const bool currentWins = currentMate >= 0;
+    if (candidateWins != currentWins) {
+        return candidateWins;
     }
+    // With equal mate scores, the newly reported line goes first.
+    return candidateMate <= currentMate;
+}
+
+void saveEvaluation(Evaluation evaluation) {
+    const auto previous = findEvaluationForMove(evaluation.getFirstMove());
+    if (previous != evaluations.end()) {
+        evaluations.erase(previous);
+    }
+
+    const auto insertionPoint = find_if(evaluations.begin(), evaluations.end(),
+        [&evaluation](const Evaluation& current) {
+            return shouldInsertBefore(evaluation, current);
+        });
+    evaluations.insert(insertionPoint, std::move(evaluation));
 }
 
 /*
@@ -860,26 +798,12 @@ void obtainEvaluations() {
             return;
         }
         if (tokens[0] == "info" &&
-            extractInfo(reply, tokens, engineStopped, sawMultipleVariations) &&
+            extractInfo(tokens, engineStopped, sawMultipleVariations) &&
             !engineStopped) {
             engine->stop();
             engineStopped = true;
         }
     }
-}
-
-/*
- * Clear the evaluations array.
- */
-void clearEvaluations(void) {
-    for (vector<Evaluation *>::iterator it = evaluations.begin();
-            it != evaluations.end(); it++) {
-        Evaluation *eval = *it;
-        if (eval != NULL) {
-            delete eval;
-        }
-    }
-    evaluations.clear();
 }
 
 /*

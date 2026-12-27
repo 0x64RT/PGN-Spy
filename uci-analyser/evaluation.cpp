@@ -23,9 +23,6 @@
 *
 */
 
-#include <iostream>
-#include <sstream>
-
 #include "evaluation.h"
 #include "utils.h"
 
@@ -35,40 +32,22 @@ using namespace std;
  * Extract the evaluation details from an "info"
  * output from the engine.
  */
-void Evaluation::extractInfo(const vector<string> &tokens, const string& info) {
-    int numTokens = tokens.size();
-    this->cpValue = 0;
-    this->lowerBound = false;
-    this->upperBound = false;
-    this->variation = 0;
-    this->forcedMate = false;
-    this->mateInMoves = 0;
-
-    for (int t = 1; t < numTokens;) {
-        string token = tokens[t];
-        t++;
+void Evaluation::extractInfo(const vector<string>& tokens) {
+    for (size_t t = 1; t < tokens.size();) {
+        const string& token = tokens[t++];
         if (token == "depth") {
-            string value = tokens[t];
-            t++;
-            this->depth = strToInt(value);
-        } else if (token == "seldepth") {
-            string depth = tokens[t];
+            depth = strToInt(tokens[t++]);
+        } else if (token == "seldepth" || token == "nps") {
             t++;
         } else if (token == "score") {
-            string scoreType = tokens[t];
-            t++;
+            const string& scoreType = tokens[t++];
             if (scoreType == "cp") {
-                string value = tokens[t];
-                t++;
-                cpValue = strToInt(value);
+                cpValue = strToInt(tokens[t++]);
             } else if (scoreType == "mate") {
-                string moves = tokens[t];
-                t++;
-
                 forcedMate = true;
-                mateInMoves = strToInt(moves);
+                mateInMoves = strToInt(tokens[t++]);
             }
-            string nextToken = tokens[t];
+            const string& nextToken = tokens[t];
             if (nextToken == "lowerbound") {
                 lowerBound = true;
                 t++;
@@ -77,27 +56,15 @@ void Evaluation::extractInfo(const vector<string> &tokens, const string& info) {
                 t++;
             }
         } else if (token == "multipv") {
-            string multipv = tokens[t];
-            t++;
-            this->variation = strToInt(multipv);
+            variation = strToInt(tokens[t++]);
         } else if (token == "nodes") {
-            this->nodes = strToInt(tokens[t]);
-            t++;
-        } else if (token == "nps") {
-            string nps = tokens[t];
-            t++;
+            nodes = strToInt(tokens[t++]);
         } else if (token == "pv") {
-            // Remaining tokens are the moves of the line.
-            for (; t < numTokens; t++) {
-                this->moves.push_back(tokens[t]);
-            }
+            // The remaining tokens are the moves in the principal variation.
+            moves.assign(tokens.begin() + t, tokens.end());
+            break;
         } else if (token == "time") {
-            this->time = tokens[t];
-            t++;
-        } else {
-           //unrecognised token; ignore instead of reporting error
-//            cout << "# Unrecognised token " << token << " in: " << endl;
-//            cout << "# " << info << endl;
+            time = tokens[t++];
         }
     }
 }
