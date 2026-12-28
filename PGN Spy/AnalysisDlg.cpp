@@ -238,9 +238,10 @@ bool CAnalysisDlg::ProcessGames()
    //We now have a complete set of files; time to process them
 
    CStringArray asResults;
-   CArray<bool, bool> abErrors;
+   CStringArray asDiagnostics;
+   CString sFirstError;
    asResults.SetSize(m_vEngineSettings.m_iNumThreads);
-   abErrors.SetSize(m_vEngineSettings.m_iNumThreads);
+   asDiagnostics.SetSize(m_vEngineSettings.m_iNumThreads);
    //initialize handles
    m_ahChildStdInRead.SetSize(m_vEngineSettings.m_iNumThreads);
    m_ahChildStdInWrite.SetSize(m_vEngineSettings.m_iNumThreads);
@@ -258,7 +259,6 @@ bool CAnalysisDlg::ProcessGames()
       m_ahChildStdErrRead[i] = NULL;
       m_ahChildStdErrWrite[i] = NULL;
       m_ahProcesses[i] = NULL;
-      abErrors[i] = false;
    }
 
    int iActiveProcesses = 0;
@@ -281,7 +281,6 @@ bool CAnalysisDlg::ProcessGames()
          {
             if (iNextGame >= avGamePGNs.GetSize())
                continue; //don't start a new process if no games left
-            abErrors[iCurThread] = false;
             //kick off process with next game
             if (!LaunchAnalyser(avGamePGNs[iNextGame], iCurThread))
             {
@@ -300,7 +299,9 @@ bool CAnalysisDlg::ProcessGames()
          else if (WaitForSingleObject(m_ahProcesses[iCurThread], 0) == WAIT_OBJECT_0)
          {
             //the process has completed; read all results
-            ReadFromThread(iCurThread, asResults[iCurThread], abErrors[iCurThread]);
+            ReadFromThread(iCurThread, asResults[iCurThread], asDiagnostics[iCurThread]);
+            DWORD dwExitCode = 0;
+            bool bFailed = !GetExitCodeProcess(m_ahProcesses[iCurThread], &dwExitCode) || dwExitCode != 0;
 
             //close handles
             CloseHandle(m_ahProcesses[iCurThread]);
@@ -321,29 +322,37 @@ bool CAnalysisDlg::ProcessGames()
 
             CString sStatusLine;
             //we have our results; now parse them
-            if (abErrors[iCurThread])
+            if (bFailed)
             {
                m_iGamesWithErrors++; //skip games with errors
                sStatusLine = "Encountered game with error";
+               CString sDiagnostic = asDiagnostics[iCurThread].SpanExcluding("\r\n");
+               if (!sDiagnostic.IsEmpty())
+                  sStatusLine += ": " + sDiagnostic;
             }
             else
             {
                if (ProcessOutput(asResults[iCurThread]))
                   sStatusLine.Format("Finished game: %s v %s", m_avGames[m_avGames.GetUpperBound()].m_sWhite, m_avGames[m_avGames.GetUpperBound()].m_sBlack);
                else
+               {
+                  bFailed = true;
                   sStatusLine = "Encountered game with error";
+               }
             }
+            if (sFirstError.IsEmpty() && bFailed)
+               sFirstError = sStatusLine;
             m_sStatusHistory = sStatusLine + "\r\n" + m_sStatusHistory;
             m_bStatusChanged = true;
             asResults[iCurThread].Empty();
-            abErrors[iCurThread] = false;
+            asDiagnostics[iCurThread].Empty();
 
             //check if we're supposed to be decrementing threads
             if (m_iTargetThreads < m_vEngineSettings.m_iNumThreads)
             {
                //remove array members for current thread
                asResults.RemoveAt(iCurThread);
-               abErrors.RemoveAt(iCurThread);
+               asDiagnostics.RemoveAt(iCurThread);
                m_ahChildStdInRead.RemoveAt(iCurThread);
                m_ahChildStdInWrite.RemoveAt(iCurThread);
                m_ahChildStdOutRead.RemoveAt(iCurThread);
@@ -361,7 +370,7 @@ bool CAnalysisDlg::ProcessGames()
             bThreadsStillRunning = true; //current thread is still running
 
                                          //read everything written so far to keep the pipe from filling up and locking the analyser
-            ReadFromThread(iCurThread, asResults[iCurThread], abErrors[iCurThread]);
+            ReadFromThread(iCurThread, asResults[iCurThread], asDiagnostics[iCurThread]);
          }
       }
       Sleep(50); //so we don't eat lots of CPU trying to check on every process constantly
@@ -372,7 +381,7 @@ bool CAnalysisDlg::ProcessGames()
          m_vEngineSettings.m_iNumThreads++;
          //add a member to arrays and initialize values
          asResults.SetSize(m_vEngineSettings.m_iNumThreads);
-         abErrors.SetSize(m_vEngineSettings.m_iNumThreads);
+         asDiagnostics.SetSize(m_vEngineSettings.m_iNumThreads);
          //initialize handles
          m_ahChildStdInRead.SetSize(m_vEngineSettings.m_iNumThreads);
          m_ahChildStdInWrite.SetSize(m_vEngineSettings.m_iNumThreads);
@@ -388,7 +397,6 @@ bool CAnalysisDlg::ProcessGames()
          m_ahChildStdErrRead[m_vEngineSettings.m_iNumThreads - 1] = NULL;
          m_ahChildStdErrWrite[m_vEngineSettings.m_iNumThreads - 1] = NULL;
          m_ahProcesses[m_vEngineSettings.m_iNumThreads - 1] = NULL;
-         abErrors[m_vEngineSettings.m_iNumThreads - 1] = false;
       }
    }
 
@@ -425,7 +433,11 @@ bool CAnalysisDlg::ProcessGames()
    if (m_bCancelled)
       sMessage = "Analysis cancelled.";
    else if (m_iGamesWithErrors > 0)
+   {
       sMessage.Format("Errors were encountered on %i games out of a total %i to be analysed.", m_iGamesWithErrors, avGamePGNs.GetSize());
+      if (!sFirstError.IsEmpty())
+         sMessage += "\r\n\r\n" + sFirstError;
+   }
    else
       sMessage.Format("Analysis of %i games completed with no errors.", avGamePGNs.GetSize());
    MessageBox(sMessage, "PGN Spy", MB_ICONEXCLAMATION);
@@ -434,54 +446,28 @@ bool CAnalysisDlg::ProcessGames()
    return true;
 }
 
-void CAnalysisDlg::ReadFromThread(int iThread, CString IN OUT &rsResults, bool IN OUT &rbError)
+static void ReadAvailableOutput(HANDLE hPipe, CString& sText, int iMaxLength)
 {
-   if (m_ahChildStdOutRead[iThread] == NULL)
-   {
-      ASSERT(false);
-      return;
-   }
-   CFile vOutFile(m_ahChildStdOutRead[iThread]);
-   //we won't need to close these handles; they're closed elsewhere
-
-   char sBuf[1001];
-   ZeroMemory(sBuf, sizeof(sBuf));
-
-   //check for failure
-   DWORD iExitCode;
-   GetExitCodeProcess(m_ahProcesses[iThread], &iExitCode);
-   if (iExitCode != STILL_ACTIVE && iExitCode < 0)
-   {
-      //found error
-      rbError = true;
-   }
-
-   //process hasn't terminated; check for error anyway
    DWORD iBytesAvailable;
-   PeekNamedPipe(m_ahChildStdErrRead[iThread], NULL, NULL, NULL, &iBytesAvailable, NULL);
-   if (iBytesAvailable > 0)
+   char sBuffer[1024];
+   while (PeekNamedPipe(hPipe, NULL, 0, NULL, &iBytesAvailable, NULL) && iBytesAvailable > 0)
    {
-      //Read error for debugging purposes - also to ensure pipe doesn't fill up and lock up the analyser
-      CFile vErrFile(m_ahChildStdErrRead[iThread]);
-      int iBytesRead = vErrFile.Read(sBuf, 1000);
-      return;
+      DWORD bytesRead;
+      if (!ReadFile(hPipe, sBuffer, min(iBytesAvailable, static_cast<DWORD>(sizeof(sBuffer))), &bytesRead, NULL) ||
+          bytesRead == 0)
+         break;
+      int iLength = iMaxLength == 0 ? static_cast<int>(bytesRead)
+                                  : min(static_cast<int>(bytesRead), iMaxLength - sText.GetLength());
+      if (iLength > 0)
+         sText.Append(sBuffer, iLength);
    }
+}
 
-   //no failure, keep reading until we reach end of results or end of what's currently in the pipe
-   while (rsResults.Find("</gamelist>") == -1)
-   {
-      //ensure there's still data to read
-      DWORD iBytesAvailable;
-      PeekNamedPipe(m_ahChildStdOutRead[iThread], NULL, NULL, NULL, &iBytesAvailable, NULL);
-      if (iBytesAvailable <= 0)
-         break; //hit end of pipe
-
-      int iBytesRead = vOutFile.Read(sBuf, 1000);
-      rsResults.Append(sBuf);
-//       if (iBytesRead < 1000) //not needed if we're doing PeekNamedPipe
-//          break; //hit end of pipe
-      ZeroMemory(sBuf, sizeof(sBuf)); //initialise for next time round
-   }
+void CAnalysisDlg::ReadFromThread(int iThread, CString& rsResults, CString& rsDiagnostics)
+{
+   // Drain both pipes even when the diagnostics exceed the display limit.
+   ReadAvailableOutput(m_ahChildStdErrRead[iThread], rsDiagnostics, 2048);
+   ReadAvailableOutput(m_ahChildStdOutRead[iThread], rsResults, 0);
 }
 
 bool CAnalysisDlg::LaunchAnalyser(CGamePGN vGamePGN, int iCurThread)

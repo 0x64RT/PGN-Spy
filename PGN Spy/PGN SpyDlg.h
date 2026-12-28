@@ -50,6 +50,7 @@ protected:
    DECLARE_MESSAGE_MAP()
 public:
    CString m_sInputFile;
+   BOOL m_bUntaggedChess960 = FALSE;
    CEngineSettings m_vEngineSettings;
    afx_msg void OnBnClickedBrowseanalyse();
    afx_msg void OnBnClickedBrowseengine();

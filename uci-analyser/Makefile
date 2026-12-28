@@ -20,5 +20,5 @@ clean:
 
 engine.o : engine.cpp engine.h
 evaluation.o : evaluation.cpp evaluation.h utils.h
-analyse.o : analyse.cpp engine.h evaluation.h utils.h
+analyse.o : analyse.cpp engine.h evaluation.h pgn-variant.h utils.h
 utils.o : utils.cpp utils.h

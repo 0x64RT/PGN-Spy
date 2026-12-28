@@ -30,6 +30,16 @@ ANALYSIS SETTINGS
 
 Input File - select the collection of games you want to analyse.  They should be in pgn format.
 
+Chess960 - Standard and Chess960 games can appear in the same PGN. A Chess960
+game needs a starting FEN and normally has a Variant tag such as "Chess960"
+or "Fischer Random". Select a UCI engine that advertises UCI_Chess960, such
+as Stockfish. Use the pgn-extract version included with PGN Spy to convert
+Chess960 castling correctly.
+
+Treat untagged FEN games as Chess960 - Use this when you know the games with
+a FEN and no Variant tag are Chess960. Games with an explicit Variant tag
+and games without a FEN still use their usual detection.
+
 Player to investigate - enter the name of the player whose moves you want to analyse.  Ensure
 the name is spelled the same way as in the pgn file.  If you leave this blank, all moves from
 all players will be analysed; this is useful for establishing baselines from elite tournaments.

@@ -70,7 +70,7 @@ public:
    void UpdateThreadControlButtons();
    bool ProcessGames();
    bool LaunchAnalyser(CGamePGN vGamePGN, int iCurThread);
-   void ReadFromThread(int iThread, CString IN OUT &rsResults, bool IN OUT &rbError);
+   void ReadFromThread(int iThread, CString& rsResults, CString& rsDiagnostics);
    bool ProcessOutput(CString sOutput);
    afx_msg void OnBnClickedDecreasethreads();
    afx_msg void OnBnClickedIncreasethreads();

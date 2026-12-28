@@ -26,6 +26,9 @@
 #include "Analysis.h"
 #include "AnalysisDlg.h"
 #include "ResultsDlg.h"
+#include "PreparePGN.h"
+
+#include <fstream>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -98,6 +101,7 @@ void CPGNSpyDlg::DoDataExchange(CDataExchange* pDX)
 {
    CDialog::DoDataExchange(pDX);
    DDX_Text(pDX, IDC_INPUTANALYSE, m_sInputFile);
+   DDX_Check(pDX, IDC_UNTAGGEDCHESS960, m_bUntaggedChess960);
    DDX_Text(pDX, IDC_PLAYER, m_vEngineSettings.m_sPlayerName);
    DDX_Text(pDX, IDC_ENGINE, m_vEngineSettings.m_sEnginePath);
    DDX_Text(pDX, IDC_SEARCHDEPTH, m_vEngineSettings.m_iSearchDepth);
@@ -251,15 +255,26 @@ void CPGNSpyDlg::OnBnClickedBrowseengine()
 bool CPGNSpyDlg::ConvertFileForAnalysis(CString OUT &sConvertedFile)
 {
    sConvertedFile = GetConvertedPGNFilePath();
-   CFile vFile;
-   if (!vFile.Open(sConvertedFile, CFile::modeCreate | CFile::modeWrite))
+   const CString sPreparedFile = GetConvertedPGNFilePath();
+   const CString sLogFile = GetConvertedPGNFilePath();
+
+   bool bPrepared = false;
+   if (!sConvertedFile.IsEmpty() && !sPreparedFile.IsEmpty() && !sLogFile.IsEmpty())
    {
-      MessageBox("Failed to create temporary output file.","PGN Spy", MB_ICONEXCLAMATION);
+      std::ifstream input(static_cast<LPCSTR>(m_sInputFile), std::ios::binary);
+      std::ofstream output(static_cast<LPCSTR>(sPreparedFile), std::ios::binary);
+      bPrepared = input && output && PreparePGN(input, output, m_bUntaggedChess960 != FALSE);
+   }
+   if (!bPrepared)
+   {
+      DeleteFile(sPreparedFile);
+      DeleteFile(sLogFile);
+      DeleteFile(sConvertedFile);
+      MessageBox("Failed to prepare the PGN file for conversion.", "PGN Spy", MB_ICONEXCLAMATION);
       return false;
    }
-   vFile.Close();
 
-   CString sCommandLine = " -Wuci \"-o" + sConvertedFile + "\" \"" + m_sInputFile + "\"";
+   CString sCommandLine = " -Wuci --quiet \"-l" + sLogFile + "\" \"-o" + sConvertedFile + "\" \"" + sPreparedFile + "\"";
 
    PROCESS_INFORMATION vProcessInfo;
    STARTUPINFO vStartupInfo = {0};
@@ -269,15 +284,37 @@ bool CPGNSpyDlg::ConvertFileForAnalysis(CString OUT &sConvertedFile)
    if (!CreateProcess(GetConverterFilePath(), sCommandLine.GetBuffer(), NULL, NULL, FALSE, NORMAL_PRIORITY_CLASS, NULL, NULL, &vStartupInfo, &vProcessInfo))
    {
       sCommandLine.ReleaseBuffer();
+      DeleteFile(sPreparedFile);
+      DeleteFile(sLogFile);
+      DeleteFile(sConvertedFile);
       MessageBox("Failed to launch converter.  Please ensure it is in the same folder as PGN Spy, with the file name \"pgn-extract.exe\".","PGN Spy", MB_ICONEXCLAMATION);
       return false;
    }
    sCommandLine.ReleaseBuffer();
-   WaitForSingleObject(vProcessInfo.hProcess, INFINITE);
+   DWORD dwExitCode = 1;
+   bool bConverted = WaitForSingleObject(vProcessInfo.hProcess, INFINITE) == WAIT_OBJECT_0 &&
+                     GetExitCodeProcess(vProcessInfo.hProcess, &dwExitCode) && dwExitCode == 0;
    CloseHandle(vProcessInfo.hProcess);
    CloseHandle(vProcessInfo.hThread);
+   DeleteFile(sPreparedFile);
 
-   return true;
+   // pgn-extract may skip an invalid game and still convert the remaining games.
+   char log[1501] = {};
+   {
+      std::ifstream input(static_cast<LPCSTR>(sLogFile));
+      input.read(log, sizeof(log) - 1);
+   }
+   DeleteFile(sLogFile);
+   if (!bConverted || log[0] != '\0')
+   {
+      CString sMessage = bConverted ? "PGN conversion reported the following:\r\n\r\n"
+                                    : "PGN conversion failed.\r\n\r\n";
+      sMessage += log;
+      MessageBox(sMessage, "PGN Spy", MB_ICONEXCLAMATION);
+   }
+   if (!bConverted)
+      DeleteFile(sConvertedFile);
+   return bConverted;
 }
 
 void CPGNSpyDlg::OnBnClickedRunanalysis()
@@ -294,10 +331,7 @@ void CPGNSpyDlg::OnBnClickedRunanalysis()
 
    CString sTemporaryFile;
    if (!ConvertFileForAnalysis(sTemporaryFile))
-   {
-      MessageBox("Failed to convert the pgn file into the appropriate format for analysis.","PGN Spy", MB_ICONEXCLAMATION);
       return;
-   }
 
    //file is converted; now process it
    CAnalysisDlg vAnalyserDlg;

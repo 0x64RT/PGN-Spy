@@ -116,13 +116,13 @@ CString GetAnalyserFilePath()
 
 CString GetConvertedPGNFilePath()
 {
-   char sTempPath[500];
-   char sFilePath[500];
-   GetTempPath(500, sTempPath);
-   GetTempFileName(sTempPath, "PGN", 0, sFilePath);
+   char sTempPath[MAX_PATH];
+   char sFilePath[MAX_PATH];
+   DWORD length = GetTempPath(_countof(sTempPath), sTempPath);
+   if (length == 0 || length >= _countof(sTempPath) ||
+       !GetTempFileName(sTempPath, "PGN", 0, sFilePath))
+      return CString();
    return CString(sFilePath);
-//    CTime vTime = CTime::GetCurrentTime();
-//    return theApp.m_sDataFolder + vTime.Format("Temp %y%m%d%H%M%S.pgn");
 }
 
 CString GetTemporaryPGNFilePath(int i)

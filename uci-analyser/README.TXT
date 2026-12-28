@@ -42,6 +42,10 @@ pgn-extract -Wuci -oout.pgn games.pgn
 outputs the PGN games from games.pgn to the file out.pgn, which can then be passed
 to the analyser.
 
+For Chess960, use the "Chess960" Variant tag and provide a starting FEN before
+converting the PGN. The analyser enables UCI_Chess960 per game. When passed
+manually, --setoption UCI_Chess960 true applies to games without a Variant tag.
+
 Command-line Options
 ====================
 The UCI engine to use should be specified via --engine with either the full pathname of

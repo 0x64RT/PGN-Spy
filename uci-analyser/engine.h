@@ -64,6 +64,7 @@ public:
     void quitEngine(void);
     void searchMoves(const string& moves);
     void setPosition(const string& moves, const string& fenstring);
+    bool setChess960(bool enabled);
     bool startNewGame(void);
 
 private:
@@ -77,6 +78,7 @@ private:
 
     // Keep the advertised spelling when matching option names case-insensitively.
     map<string, string> supportedOptions;
+    bool chess960Enabled = false;
     string responseBuffer;
 #ifdef __unix__
     // The PID of the engine process.

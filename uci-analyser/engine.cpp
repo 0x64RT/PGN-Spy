@@ -98,6 +98,21 @@ void Engine::setOption(const string& name, const string& value) {
     }
 }
 
+bool Engine::setChess960(bool enabled) {
+    if (chess960Enabled == enabled) {
+        return true;
+    }
+
+    const auto option = supportedOptions.find("uci_chess960");
+    if (option == supportedOptions.end()) {
+        return false;
+    }
+
+    send("setoption name " + option->second + " value " + (enabled ? "true" : "false"));
+    chess960Enabled = enabled;
+    return true;
+}
+
 void Engine::searchMoves(const string& moves) {
     send("go infinite searchmoves " + moves);
 }

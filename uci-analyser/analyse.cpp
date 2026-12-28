@@ -37,6 +37,7 @@
 #include "string.h"
 #include "engine.h"
 #include "evaluation.h"
+#include "pgn-variant.h"
 #include "utils.h"
 
 using namespace std;
@@ -47,17 +48,26 @@ static const char *VERSION = "2014.06.02";
 #define ALGEBRAIC_MOVELEN 4
 
 bool extractInfo(const vector<string>& tokens, bool engineStopped, bool& sawMultipleVariations);
-bool readGame(istream &movestream, vector<string> &movelist,
-              string& fenstring, int& bookDepth);
-bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth);
+struct Game {
+    vector<string> moves;
+    string fen;
+    int bookDepth;
+    pgn::Variant variant;
+    string variantName;
+};
+
+enum class AnalysisResult { Complete, Rejected, EngineFailure };
+
+bool readGame(istream& movestream, Game& game, string& nextTag);
+AnalysisResult sendGame(const Game& game);
 void tokenise(string &text, vector<string> &tokens);
 
 void escapeForXML(string& str, const string& pattern, const string& escape_str);
 void obtainEvaluations();
 bool processMovesFile(const string& movesFile);
-bool processStdin(void);
+bool processGames(istream& movestream);
 bool runEngine(vector<string> files);
-void outputTag(const string& tagLine);
+void outputTag(const pgn::Tag& tag);
 void saveEvaluation(Evaluation evaluation);
 bool haveEvaluationForMove(const string &move);
 bool showEvaluationsForMove(const string &move, bool white);
@@ -77,6 +87,7 @@ static int searchMaxTime = 5000;
 static int searchMinTime = 1000;
 static string engineName = "stockfish";
 static map<string, string> engineOptions;
+static bool defaultChess960 = false;
 // Which colours we wish to analyse.
 static bool analyseWhite = true;
 static bool analyseBlack = true;
@@ -84,7 +95,6 @@ static bool analyseBlack = true;
 // A pseudo PGN tag giving the depth, in plies, of
 // previous known play at the point this game was played.
 static string BOOK_DEPTH_TAG = "BookDepth";
-static string FEN_TAG = "FEN";
 
 // Whether to output the game with annotations.
 static bool annotate = false;
@@ -101,7 +111,7 @@ int main(int argc, char *argv[]) {
 //    Sleep(30000); //to allow attaching the debugger
     bool ok = true;
     int argnum = 1;
-    if (strncmp(argv[argnum], "--", 2) != 0)
+    if (argc > 1 && strncmp(argv[argnum], "--", 2) != 0)
        argnum = 0; //depending on how the process is launched, sometimes the exe path comes in argv[0]
 
 
@@ -172,7 +182,16 @@ int main(int argc, char *argv[]) {
                 string value(argv[argnum + 1]);
                 argnum += 2;
 
-                engineOptions[name] = value;
+                string optionKey = name;
+                for (char& ch : optionKey) {
+                    ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+                }
+                if (optionKey == "uci_chess960") {
+                    // Keep the existing command-line option as a fallback for untagged games.
+                    defaultChess960 = value == "true";
+                } else {
+                    engineOptions[name] = value;
+                }
             } else {
                 cerr << "Missing name and/or value argument to " << arg << endl;
                 ok = false;
@@ -271,7 +290,7 @@ bool runEngine(vector<string> files) {
                     evaluations.clear();
                 }
             } else {
-                if (!processStdin()) {
+                if (!processGames(cin)) {
                     ok = false;
                 }
                 evaluations.clear();
@@ -298,105 +317,79 @@ bool runEngine(vector<string> files) {
  * Process the long-algebraic moves in movesFile.
  */
 bool processMovesFile(const string& movesFile) {
-    ifstream movestream(movesFile.c_str());
-    if (movestream.is_open()) {
-        vector<string> moves;
-	string fenstring;
-	int bookDepth;
-        while (readGame(movestream, moves, fenstring, bookDepth)) {
-            if (!sendGame(moves, fenstring, bookDepth)) {
-                return false;
-            }
-        }
-        movestream.close();
-        return true;
-    } else {
+    ifstream movestream(movesFile);
+    if (!movestream) {
         cerr << "Unable to open " << movesFile << endl;
         return false;
     }
+    return processGames(movestream);
 }
 
-/*
- * Process the long-algebraic moves on stdin
- */
-bool processStdin(void) {
-    vector<string> moves;
-    string fenstring;
-    int bookDepth;
-    while (readGame(cin, moves, fenstring, bookDepth)) {
-        if (!sendGame(moves, fenstring, bookDepth)) {
+bool processGames(istream& movestream) {
+    bool ok = true;
+    Game game;
+    string nextTag;
+    int gameNumber = 0;
+    while (readGame(movestream, game, nextTag)) {
+        ++gameNumber;
+        const auto result = sendGame(game);
+        cout << "</game>" << endl;
+        if (result == AnalysisResult::EngineFailure) {
             return false;
         }
+        if (result == AnalysisResult::Rejected) {
+            cerr << "Skipped game " << gameNumber << "." << endl;
+            ok = false;
+        }
     }
-    return true;
-}
-
-/* Extract the string between quotes as the value of a tag. */
-static string extractTagValue(const string& line)
-{
-    unsigned first_quote = line.find_first_of("\"");
-    if (first_quote != string::npos) {
-	unsigned second_quote = line.find_first_of("\"", first_quote + 1);
-	if (second_quote != string::npos) {
-	    return string(line.substr(first_quote + 1, second_quote - first_quote - 1).c_str());
-	} else {
-	    cerr << "Missing second quote in " << line << endl;
-	    return "";
-	}
-    } else {
-	cerr << "Missing first quote in " << line << endl;
-	return "";
-    }
+    return ok;
 }
 
 /*
- * Read moves for one game from movestream and store them in the moves vector.
- * Set any FEN tag value and book depth.
- * The end of a game is marked by a zero-length line or the end of file.
- * Return true on success; false otherwise.
+ * Read the tags and long-algebraic moves for one converted PGN game.
+ * A result marker ends the movetext. Keep the next header if that marker is missing.
  */
-bool readGame(istream &movestream, vector<string> &movelist,
-              string& fenstring, int& bookDepth) {
+bool readGame(istream& movestream, Game& game, string& nextTag) {
     string line;
+    line.swap(nextTag);
     bool endOfGame = false;
-    movelist.clear();
-    fenstring = "";
-    bookDepth = defaultBookDepth;
+    game = {{}, {}, defaultBookDepth,
+            defaultChess960 ? pgn::Variant::Chess960 : pgn::Variant::Standard, {}};
 
     // Skip to the tags (if any).
-    while (movestream.good() && getline(movestream, line) &&
-            (line.size() == 0 || line[0] != '[')) {
-        if (line.size() > 0) {
+    while (line.empty() || line[0] != '[') {
+        if (!getline(movestream, line)) {
+            return false;
+        }
+        if (!line.empty() && line[0] != '[') {
             cerr << "Unknown text before game: " << line << endl;
         }
-    }
-    if (!movestream.good() || line.size() == 0 || line[0] != '[') {
-        return false;
     }
     cout << "<game>" << endl;
     cout << "<tags>" << endl;
 
     while (line.size() > 0 && line[0] == '[' && !endOfGame) {
-        if (line.find(BOOK_DEPTH_TAG) != string::npos) {
+        const auto tag = pgn::parseTag(line);
+        if (tag.name == BOOK_DEPTH_TAG) {
             // Set the bookdepth from this tag.
-	    string tag_value = extractTagValue(line);
-	    if(tag_value.length() > 0) {
-	      int depth = atoi(tag_value.c_str());
-	      // Sanity check.
-	      if(depth >= 0 && depth < 100) {
-		  bookDepth = depth;
-	      }
-	      else {
-		  cerr << "Unrealistic book depth: " << depth << endl;
-	      }
-	    }
+            if (!tag.value.empty()) {
+                int depth = atoi(tag.value.c_str());
+                if (depth >= 0 && depth < 100) {
+                    game.bookDepth = depth;
+                } else {
+                    cerr << "Unrealistic book depth: " << depth << endl;
+                }
+            }
+        } else if (tag.name == "FEN") {
+            game.fen = tag.value;
+        } else if (tag.name == "Variant") {
+            game.variantName = tag.value;
+            game.variant = pgn::parseVariant(tag.value);
         }
-        else if (line.find(FEN_TAG) != string::npos) {
-	    fenstring = extractTagValue(line);
-	}
-        // Output tags.
-	outputTag(line);
-        if (!movestream.good() || !getline(movestream, line)) {
+        if (!tag.name.empty()) {
+            outputTag(tag);
+        }
+        if (!getline(movestream, line)) {
             endOfGame = true;
         }
     }
@@ -407,7 +400,11 @@ bool readGame(istream &movestream, vector<string> &movelist,
         cout << "<moves>" << endl;
     }
 
-    while (movestream.good() && !endOfGame) {
+    while (!endOfGame) {
+        if (!line.empty() && line[0] == '[') {
+            nextTag = line;
+            break;
+        }
         if (!annotate && line.size() > 0) {
             cout << line << endl;
         }
@@ -418,8 +415,9 @@ bool readGame(istream &movestream, vector<string> &movelist,
                 // Drop any suffixes, such as + and #
                 // but retain promotions.
                 if (isResult(move)) {
-                    movelist.push_back(move);
+                    game.moves.push_back(move);
                     endOfGame = true;
+                    break;
                 } else {
                     if (move.length() > ALGEBRAIC_MOVELEN) {
                         char ch = move[ALGEBRAIC_MOVELEN];
@@ -432,13 +430,11 @@ bool readGame(istream &movestream, vector<string> &movelist,
                             move.resize(ALGEBRAIC_MOVELEN + 1);
                         }
                     }
-                    movelist.push_back(move);
+                    game.moves.push_back(move);
                 }
             }
-        } else {
-            // Blank line.
         }
-        if (!movestream.good() || !getline(movestream, line)) {
+        if (!endOfGame && !getline(movestream, line)) {
             endOfGame = true;
         }
     }
@@ -446,13 +442,75 @@ bool readGame(istream &movestream, vector<string> &movelist,
     if (!annotate) {
         cout << "</moves>" << endl;
     }
-    return movelist.size() > 0;
+    return true;
+}
+
+static bool validChess960Fen(const string& fen) {
+    istringstream fields(fen);
+    string board, side, castling, enPassant, extra;
+    int halfMove, fullMove;
+    if (!(fields >> board >> side >> castling >> enPassant >> halfMove >> fullMove) ||
+        (fields >> extra) || (side != "w" && side != "b") || halfMove < 0 || fullMove < 1 ||
+        (castling != "-" && castling.find_first_not_of("KQkqABCDEFGHabcdefgh") != string::npos) ||
+        (enPassant != "-" && (enPassant.size() != 2 || enPassant[0] < 'a' ||
+                             enPassant[0] > 'h' || (enPassant[1] != '3' && enPassant[1] != '6')))) {
+        return false;
+    }
+
+    int ranks = 1;
+    int files = 0;
+    int whiteKings = 0;
+    int blackKings = 0;
+    for (char ch : board) {
+        if (ch == '/' && files == 8) {
+            ++ranks;
+            files = 0;
+        } else if (ch >= '1' && ch <= '8') {
+            files += ch - '0';
+        } else if (string("PNBRQKpnbrqk").find(ch) != string::npos) {
+            ++files;
+            whiteKings += ch == 'K';
+            blackKings += ch == 'k';
+        } else {
+            return false;
+        }
+        if (files > 8) {
+            return false;
+        }
+    }
+    return ranks == 8 && files == 8 && whiteKings == 1 && blackKings == 1;
 }
 
 /*
  * Send the moves of a game, one by one, to the engine.
  */
-bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) {
+AnalysisResult sendGame(const Game& game) {
+    const auto& movelist = game.moves;
+    const auto& fenstring = game.fen;
+    const int bookDepth = game.bookDepth;
+    const bool chess960 = game.variant == pgn::Variant::Chess960;
+    if (game.variant == pgn::Variant::Unsupported) {
+        cerr << "Unsupported PGN variant: " << game.variantName << "." << endl;
+        return AnalysisResult::Rejected;
+    }
+    if (chess960 && !validChess960Fen(fenstring)) {
+        cerr << "Chess960 requires a valid starting FEN tag." << endl;
+        return AnalysisResult::Rejected;
+    }
+    if (movelist.empty() || !isResult(movelist.back())) {
+        cerr << "The game has no PGN result marker." << endl;
+        return AnalysisResult::Rejected;
+    }
+    // The converter encodes Chess960 castling as king-to-rook moves.
+    // Set the option before ucinewgame/isready and restore standard mode for the next game.
+    if (!engine->setChess960(chess960)) {
+        cerr << "This engine does not advertise UCI_Chess960. Select a Chess960-capable engine." << endl;
+        return AnalysisResult::Rejected;
+    }
+    if (!engine->startNewGame()) {
+        return AnalysisResult::EngineFailure;
+    }
+
     if (annotate) {
         cout << "<annotation>" << endl;
     } else {
@@ -464,10 +522,6 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
                 "variations = \"" << numVariations << "\" " <<
                 ">" << endl;
     }
-    if (!engine->startNewGame()) {
-        return false;
-    }
-
     // Don't include the result.
     int numMoves = movelist.size() - 1;
     // The string of moves that is gradually built up.
@@ -494,9 +548,10 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
     if(fenstring.length() > 0) {
         movesToSkip = 0;
 
-        int moveFlag = fenstring.find(" ") + 1;
-        if (fenstring[moveFlag] == 'b' || fenstring[moveFlag] == 'B')
-           white = false;
+        istringstream fields(fenstring);
+        string board, side;
+        fields >> board >> side;
+        white = side != "b" && side != "B";
     }
     // Skip over the portion considered to be book.
     while (moveCount < movesToSkip) {
@@ -509,6 +564,7 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
         white = !white;
     }
 
+    AnalysisResult result = AnalysisResult::Complete;
     for (; moveCount < numMoves; moveCount++) {
         const string& playedMove = movelist[moveCount];
         // Only analyse a move for a particular colour if required.
@@ -541,6 +597,10 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
 	    if(!playedMoveEvaluated) {
 		cerr << "Internal error: " << playedMove <<
 			" was not evaluated." << endl;
+                if (chess960) {
+                    result = AnalysisResult::Rejected;
+                    break;
+                }
 	    }
         }
         moves.append(playedMove);
@@ -554,8 +614,7 @@ bool sendGame(vector<string> &movelist, const string& fenstring, int bookDepth) 
     } else {
         cout << "</analysis>" << endl;
     }
-    cout << "</game>" << endl;
-    return true;
+    return result;
 }
 
 /*
@@ -698,26 +757,13 @@ bool annotateMove(const string &playedMove) {
  * Ensure that special characters are escaped to fit with
  * XML.
  */
-void outputTag(const string& tagLine)
+void outputTag(const pgn::Tag& tag)
 {
-    // The tag name.
-    int first_quote = tagLine.find_first_of("\"");
-    int last_quote = tagLine.find_last_of("\"");
-    cout << "<tag name = \"";
-    cout << tagLine.substr(1, first_quote - 2) << "\"";
-
-    // The value.
-    cout << " value = ";
-    string value = tagLine.substr(first_quote + 1, last_quote - first_quote - 1);
+    string value = tag.value;
     escapeForXML(value, "&", "&amp;");
-    // Escape any quote characters.
-    string escaped_quote("\\\"");
-    size_t qindex = value.find_first_of(escaped_quote);
-    while(qindex != string::npos) {
-        value.replace(qindex, 2, "&quot;");
-	qindex = value.find_first_of(escaped_quote);
-    }
-    cout << "\"" << value << "\"" << " />" << endl;
+    escapeForXML(value, "<", "&lt;");
+    escapeForXML(value, "\"", "&quot;");
+    cout << "<tag name = \"" << tag.name << "\" value = \"" << value << "\" />" << endl;
 }
 
 /*
