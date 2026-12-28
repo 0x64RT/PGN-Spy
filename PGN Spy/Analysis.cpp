@@ -45,8 +45,9 @@ void AddStringIfNotFound(CString sValue, CStringArray &rasArray, CArray<int, int
 
 CAnalysisSettings::CAnalysisSettings()
 {
-   m_bExcludeForcedMoves = true;
-   m_iForcedMoveCutoff = 50;
+   m_bExcludeByEvaluationGap = true;
+   m_bExcludeSingleLegalMoves = FALSE;
+   m_iEvaluationGapCutoff = 50;
    m_bIncludeOnlyUnclearPositions = true;
    m_iUnclearPositionCutoff = 100;
    m_iEqualPositionThreshold = 200;
@@ -74,8 +75,9 @@ bool CAnalysisSettings::LoadSettingsFromRegistry()
    GetSystemInfo(&vSysInfo);
    int iDefaultThreads = max((int)vSysInfo.dwNumberOfProcessors / 2, 1);
 
-   m_bExcludeForcedMoves = theApp.GetProfileInt("PGNSpy", "ExcludeForcedMoves", 1) == 1;
-   m_iForcedMoveCutoff = theApp.GetProfileInt("PGNSpy", "ForcedMoveCutoff", 50);
+   m_bExcludeByEvaluationGap = theApp.GetProfileInt("PGNSpy", "ExcludeForcedMoves", 1) == 1;
+   m_bExcludeSingleLegalMoves = theApp.GetProfileInt("PGNSpy", "ExcludeSingleLegalMoves", 0) == 1;
+   m_iEvaluationGapCutoff = theApp.GetProfileInt("PGNSpy", "ForcedMoveCutoff", 50);
    m_bIncludeOnlyUnclearPositions = theApp.GetProfileInt("PGNSpy", "IncludeOnlyUnclearPositions", 1) == 1;
    m_iUnclearPositionCutoff = theApp.GetProfileInt("PGNSpy", "UnclearPositionCutoff", 100);
    m_iEqualPositionThreshold = theApp.GetProfileInt("PGNSpy", "EqualPositionThreshold", 200);
@@ -88,8 +90,9 @@ bool CAnalysisSettings::LoadSettingsFromRegistry()
 
 bool CAnalysisSettings::SaveSettingsToRegistry()
 {
-   theApp.WriteProfileInt("PGNSpy", "ExcludeForcedMoves", m_bExcludeForcedMoves ? 1 : 0);
-   theApp.WriteProfileInt("PGNSpy", "ForcedMoveCutoff", m_iForcedMoveCutoff);
+   theApp.WriteProfileInt("PGNSpy", "ExcludeForcedMoves", m_bExcludeByEvaluationGap ? 1 : 0);
+   theApp.WriteProfileInt("PGNSpy", "ExcludeSingleLegalMoves", m_bExcludeSingleLegalMoves ? 1 : 0);
+   theApp.WriteProfileInt("PGNSpy", "ForcedMoveCutoff", m_iEvaluationGapCutoff);
    theApp.WriteProfileInt("PGNSpy", "IncludeOnlyUnclearPositions", m_bIncludeOnlyUnclearPositions ? 1 : 0);
    theApp.WriteProfileInt("PGNSpy", "UnclearPositionCutoff", m_iUnclearPositionCutoff);
    theApp.WriteProfileInt("PGNSpy", "EqualPositionThreshold", m_iEqualPositionThreshold);
@@ -221,6 +224,7 @@ CMove::CMove()
 CPosition::CPosition()
 {
    m_iMovePlayed = 0;
+   m_iLegalMoves = 0;
    m_bWhite = false;
 }
 
@@ -232,17 +236,18 @@ CPosition::CPosition(const CPosition &rSrc)
 CPosition &CPosition::operator=(const CPosition &rSrc)
 {
    m_iMovePlayed = rSrc.m_iMovePlayed;
+   m_iLegalMoves = rSrc.m_iLegalMoves;
    m_bWhite = rSrc.m_bWhite;
    m_avTopMoves.Copy(rSrc.m_avTopMoves);
    return *this;
 }
 
-bool CPosition::IsForcedMove(int iVariation, int iForcedMoveThreshold)
+bool CPosition::LacksCloseAlternative(int iVariation, int iEvaluationGapThreshold)
 {
    //ensure there's at least one move not significantly worse than the current move
    if (m_avTopMoves.GetSize() <= iVariation + 1)
-      return true; //not enough legal moves
-   if (m_avTopMoves[iVariation].m_iScore > m_avTopMoves[iVariation + 1].m_iScore + iForcedMoveThreshold)
+      return true; //not enough engine evaluations for this comparison
+   if (m_avTopMoves[iVariation].m_iScore > m_avTopMoves[iVariation + 1].m_iScore + iEvaluationGapThreshold)
       return true;
    return false;
 }
@@ -251,7 +256,7 @@ bool CPosition::IsUnclearPosition(int iVariation, int iUnclearPositionThreshold)
 {
    //ensure n+1 move is not significantly worse than the first-choice move
    if (m_avTopMoves.GetSize() <= iVariation + 1)
-      return false; //not enough legal moves
+      return false; //not enough engine evaluations for this comparison
    if (m_avTopMoves[0].m_iScore > m_avTopMoves[iVariation + 1].m_iScore + iUnclearPositionThreshold)
       return false;
    return true;
@@ -357,6 +362,7 @@ bool CGame::LoadGame(CString sGameText)
    while (vGame.FindElem("move"))
    {
       CPosition vPosition;
+      vPosition.m_iLegalMoves = atoi(vGame.GetAttrib("legalMoves"));
       CString sMovePlayed;
       CString sText;
       if (!vGame.IntoElem())
@@ -447,6 +453,10 @@ void CStats::Initialize(const CEngineSettings &vSettings)
 
 void CStats::AddPosition(CPosition &vPosition, const CAnalysisSettings &vSettings)
 {
+   const bool bSingleLegalMove = vPosition.m_iLegalMoves == 1;
+   if (bSingleLegalMove && vSettings.m_bExcludeSingleLegalMoves)
+      return;
+
    m_iNumPositions++;
    m_iTotalCentipawnLoss += vPosition.GetCentipawnLoss();
 
@@ -473,10 +483,14 @@ void CStats::AddPosition(CPosition &vPosition, const CAnalysisSettings &vSetting
 
    for (int i = 0; i < m_iNumVariations; i++)
    {
-      if (vSettings.m_bExcludeForcedMoves && vPosition.IsForcedMove(i, vSettings.m_iForcedMoveCutoff))
-         break; //exclude forced moves
-      if (vSettings.m_bIncludeOnlyUnclearPositions && !vPosition.IsUnclearPosition(i, vSettings.m_iUnclearPositionCutoff))
-         break; //include only unclear positions
+      // The separate single-move setting owns positions without a legal alternative.
+      if (!bSingleLegalMove)
+      {
+         if (vSettings.m_bExcludeByEvaluationGap && vPosition.LacksCloseAlternative(i, vSettings.m_iEvaluationGapCutoff))
+            break;
+         if (vSettings.m_bIncludeOnlyUnclearPositions && !vPosition.IsUnclearPosition(i, vSettings.m_iUnclearPositionCutoff))
+            break;
+      }
 
       //increment T1/T2/T3/etc. values as appropriate
       m_aiTMoves[i]++;
@@ -648,6 +662,7 @@ bool LoadGameArrayFromFile(CString sFileName, CArray<CGame, CGame> &raGames, CEn
       while (vFile.FindElem("Position"))
       {
          CPosition vPosition;
+         vPosition.m_iLegalMoves = atoi(vFile.GetAttrib("legalMoves"));
          vFile.IntoElem();
 
          vFile.FindElem("White");
@@ -727,10 +742,13 @@ bool SaveGameArrayToFile(CString sFileName, const CArray<CGame, CGame> &raGames,
       vFile.IntoElem();
       for (int iPosition = 0; iPosition < raGames[iGame].m_avPositions.GetSize(); iPosition++)
       {
+         const CPosition& vPosition = raGames[iGame].m_avPositions[iPosition];
          vFile.AddElem("Position");
+         if (vPosition.m_iLegalMoves > 0)
+            vFile.SetAttrib("legalMoves", vPosition.m_iLegalMoves);
          vFile.IntoElem();
-         vFile.AddElem("White", raGames[iGame].m_avPositions[iPosition].m_bWhite ? 1 : 0);
-         vFile.AddElem("MovePlayed", raGames[iGame].m_avPositions[iPosition].m_iMovePlayed);
+         vFile.AddElem("White", vPosition.m_bWhite ? 1 : 0);
+         vFile.AddElem("MovePlayed", vPosition.m_iMovePlayed);
 
          //loop through all moves
          vFile.AddElem("Moves");

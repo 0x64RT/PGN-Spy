@@ -32,8 +32,9 @@ public:
    bool SaveSettingsToRegistry();
 
    //analysis settings that are saved
-   BOOL m_bExcludeForcedMoves;
-   int m_iForcedMoveCutoff; //in centipawns, will exclude moves where the second move is this much worse than the best
+   BOOL m_bExcludeByEvaluationGap;
+   BOOL m_bExcludeSingleLegalMoves;
+   int m_iEvaluationGapCutoff; //in centipawns, will exclude moves where the second move is this much worse than the best
    BOOL m_bIncludeOnlyUnclearPositions;
    int m_iUnclearPositionCutoff; //in centipawns, will exclude moves where the Tn position is this much worse than the best
    int m_iEqualPositionThreshold; //in centipawns, restricts analysis to positions where neither side is winning by more than this value
@@ -93,7 +94,7 @@ public:
    CPosition();
    CPosition(const CPosition &rSrc);
    CPosition &operator=(const CPosition &rSrc);
-   bool IsForcedMove(int iVariation, int iForcedMoveThreshold);
+   bool LacksCloseAlternative(int iVariation, int iEvaluationGapThreshold);
    bool IsUnclearPosition(int iVariation, int iUnclearPositionThreshold);
    bool IsEqualPosition(int iEqualPositionThreshold);
    bool IsLosingPosition(int iEqualPositionThreshold, int iLosingPositionThreshold);
@@ -102,6 +103,7 @@ public:
    int GetCentipawnLoss();
    CArray<CMove, CMove> m_avTopMoves;
    int m_iMovePlayed;
+   int m_iLegalMoves; //zero if the count is unavailable in saved analysis
    bool m_bWhite;
 };
 

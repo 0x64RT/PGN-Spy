@@ -81,7 +81,12 @@ POST-ANALYSIS FILTER SETTINGS
 Note: all thresholds should be entered in centipawns - 1/100th of a pawn.  Thus, 50 centipawns
 is 1/2 of a pawn.
 
-Exclude Forced Moves/Forced Move Threshold - This option is intended to minimize false positives
+Exclude positions with one legal move - This option is off by default. When turned on,
+positions with exactly one legal move are omitted from the calculated statistics.
+PGN Spy counts legal moves from the board. Old saved analyses without these counts need
+to be rerun from the PGN to use this option.
+
+Exclude by evaluation gap/Evaluation gap threshold - This option is intended to minimize false positives
 in highly tactical samples by eliminating positions with only one reasonable move from T1/T2/T3/etc.
 statistics.  If this is enabled, if the second best move is worse than the best move by the specified
 threshold, the position will be excluded from T1 results.  If the third-best move is worse than the
@@ -125,7 +130,7 @@ Positions - the number of positions included in this category.
 
 T1/T2/T3/etc. - The number of positions where the player made the top 1, 2, 3, etc. engine move.
 Note that the number of positions here is less than the total positions; this is due to the
-"Exclude forced moves" and "Include only unclear positions" settings.  This is also why the
+"Exclude by evaluation gap" and "Include only unclear positions" settings.  This is also why the
 number of positions for T1 is not the same as for T2, and neither is the same as T3.
 
 >0 CP Loss - the number of positions where the move the player made was worse than the top

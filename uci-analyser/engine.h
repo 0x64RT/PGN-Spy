@@ -33,6 +33,9 @@
 #include <unistd.h>
 #else
 #include "stdafx.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 

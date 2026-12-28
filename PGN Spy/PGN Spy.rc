@@ -136,8 +136,8 @@ BEGIN
     PUSHBUTTON      "Save analysis results",IDC_SAVERESULTS,458,275,120,14
     EDITTEXT        IDC_RESULTS,7,7,253,282,ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_WANTRETURN | WS_VSCROLL
     LTEXT           "Analysis settings",IDC_STATIC,266,7,54,8
-    CONTROL         "Exclude forced moves",IDC_EXCLUDEFORCED,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,266,21,87,10
-    LTEXT           "Forced move threshold",IDC_STATIC,446,21,76,8
+    CONTROL         "Exclude by evaluation gap",IDC_EXCLUDEFORCED,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,266,21,120,10
+    LTEXT           "Evaluation gap threshold",IDC_STATIC,438,21,84,8
     EDITTEXT        IDC_FORCEDMOVECUTOFF,528,21,40,14,ES_AUTOHSCROLL | ES_NUMBER
     PUSHBUTTON      "?",IDC_FORCEDMOVEHELP,568,21,10,14
     CONTROL         "Include only unclear positions",IDC_INCLUDEONLYUNCLEAR,
@@ -156,7 +156,8 @@ BEGIN
     CONTROL         "Include Post-losing Positions",IDC_INCLUDEPOSTLOSING,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,462,81,106,10
     PUSHBUTTON      "?",IDC_HELPINCLUDE,568,81,10,14
-    PUSHBUTTON      "Save Settings",IDC_SAVESETTINGS,374,101,94,14
+    CONTROL         "Exclude positions with one legal move",IDC_EXCLUDESINGLELEGALMOVE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,266,103,158,10
+    PUSHBUTTON      "Save Settings",IDC_SAVESETTINGS,484,101,94,14
     LTEXT           "Temporary filters",IDC_STATIC,266,121,56,8
     LTEXT           "Player to investigate (blank for all)",IDC_STATIC,267,135,113,8
     COMBOBOX        IDC_PLAYER,386,135,182,159,CBS_DROPDOWN | CBS_SORT | WS_VSCROLL | WS_TABSTOP

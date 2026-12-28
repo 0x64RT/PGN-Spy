@@ -48,10 +48,11 @@ void CResultsDlg::DoDataExchange(CDataExchange* pDX)
 {
    CDialogEx::DoDataExchange(pDX);
    DDX_Text(pDX, IDC_RESULTS, m_sResults);
-   DDX_Check(pDX, IDC_EXCLUDEFORCED, m_vAnalysisSettings.m_bExcludeForcedMoves);
+   DDX_Check(pDX, IDC_EXCLUDEFORCED, m_vAnalysisSettings.m_bExcludeByEvaluationGap);
+   DDX_Check(pDX, IDC_EXCLUDESINGLELEGALMOVE, m_vAnalysisSettings.m_bExcludeSingleLegalMoves);
    DDX_Check(pDX, IDC_INCLUDEONLYUNCLEAR, m_vAnalysisSettings.m_bIncludeOnlyUnclearPositions);
-   DDX_Text(pDX, IDC_FORCEDMOVECUTOFF, m_vAnalysisSettings.m_iForcedMoveCutoff);
-   DDV_MinMaxInt(pDX, m_vAnalysisSettings.m_iForcedMoveCutoff, 25, 10000);
+   DDX_Text(pDX, IDC_FORCEDMOVECUTOFF, m_vAnalysisSettings.m_iEvaluationGapCutoff);
+   DDV_MinMaxInt(pDX, m_vAnalysisSettings.m_iEvaluationGapCutoff, 25, 10000);
    DDX_Text(pDX, IDC_UNCLEARPOSITIONTHRESHOLD, m_vAnalysisSettings.m_iUnclearPositionCutoff);
    DDV_MinMaxInt(pDX, m_vAnalysisSettings.m_iUnclearPositionCutoff, 25, 10000);
    DDX_Text(pDX, IDC_LOSINGPOSITIONTHRESHOLD, m_vAnalysisSettings.m_iLosingThreshold);
@@ -356,10 +357,8 @@ void CResultsDlg::CalculateStats()
 
 void CResultsDlg::OnBnClickedForcedmovehelp()
 {
-   CString sMessage = "For T1/T2/T3/etc. analysis, moves where the next-best move are evaluated to be worse than the "
-                      "move in question by more than the specified threshold will be excluded from analysis.  This avoids "
-                      "flagging obvious recaptures and other moves that a strong player would usually be expected to find.  "
-                      "Values are in centipawns.";
+   CString sMessage = "For T1/T2/T3/etc. analysis, exclude a position when the next engine choice is worse "
+                      "by more than the threshold in centipawns. Positions with one legal move use their own checkbox.";
    MessageBox(sMessage, "PGN Spy", MB_ICONINFORMATION);
 }
 
@@ -497,14 +496,14 @@ void CResultsDlg::DisableInvalidSettings()
    UpdateData();
    //disable/enable controls as appropriate
    GetDlgItem(IDC_UNCLEARPOSITIONTHRESHOLD)->EnableWindow(m_vAnalysisSettings.m_bIncludeOnlyUnclearPositions);
-   GetDlgItem(IDC_FORCEDMOVECUTOFF)->EnableWindow(m_vAnalysisSettings.m_bExcludeForcedMoves);
+   GetDlgItem(IDC_FORCEDMOVECUTOFF)->EnableWindow(m_vAnalysisSettings.m_bExcludeByEvaluationGap);
    GetDlgItem(IDC_PLAYER)->EnableWindow(m_vEngineSettings.m_sPlayerName.IsEmpty());//player setting should be disabled if specified in engine settings
 
    //if controls are disabled, reset disabled values to ensure we don't get validation failures triggered by bad numbers in the disabled values
    if (!m_vAnalysisSettings.m_bIncludeOnlyUnclearPositions)
       m_vAnalysisSettings.m_iUnclearPositionCutoff = 100;
-   if (!m_vAnalysisSettings.m_bExcludeForcedMoves)
-      m_vAnalysisSettings.m_iForcedMoveCutoff = 50;
+   if (!m_vAnalysisSettings.m_bExcludeByEvaluationGap)
+      m_vAnalysisSettings.m_iEvaluationGapCutoff = 50;
    UpdateData(FALSE);
 }
 

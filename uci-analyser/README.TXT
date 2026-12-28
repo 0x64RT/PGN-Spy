@@ -15,8 +15,9 @@ an XML format for processing by another program.
 
 Installation
 ============
-A Makefile is provided for installation on Unix/Linux/cygwin environments that
-have a C++ compiler. There is no configuration file; type:
+A Makefile is provided for Unix/Linux/Cygwin with a C++17 compiler.
+The Windows project uses the Visual Studio 2022 toolset and C++20.
+There is no configuration file for the Makefile; type:
 
 make
 
@@ -45,6 +46,10 @@ to the analyser.
 For Chess960, use the "Chess960" Variant tag and provide a starting FEN before
 converting the PGN. The analyser enables UCI_Chess960 per game. When passed
 manually, --setoption UCI_Chess960 true applies to games without a Variant tag.
+
+The XML output includes a legalMoves attribute on each move when the starting
+position and preceding moves can be verified. The count is independent of the
+number of variations returned by the engine.
 
 Command-line Options
 ====================

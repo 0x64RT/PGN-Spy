@@ -24,6 +24,9 @@
     <ClCompile Include="evaluation.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="legal-moves.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="stdafx.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -38,10 +41,16 @@
     <ClInclude Include="evaluation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="legal-moves.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="pgn-variant.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="stdafx.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="third-party\chess-library\chess.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils.h">

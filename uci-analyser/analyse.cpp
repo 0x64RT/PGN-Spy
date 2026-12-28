@@ -37,6 +37,7 @@
 #include "string.h"
 #include "engine.h"
 #include "evaluation.h"
+#include "legal-moves.h"
 #include "pgn-variant.h"
 #include "utils.h"
 
@@ -70,7 +71,7 @@ bool runEngine(vector<string> files);
 void outputTag(const pgn::Tag& tag);
 void saveEvaluation(Evaluation evaluation);
 bool haveEvaluationForMove(const string &move);
-bool showEvaluationsForMove(const string &move, bool white);
+bool showEvaluationsForMove(const string &move, bool white, int legalMoves);
 bool annotateMove(const string &playedMove);
 void showUsage(const char *programName);
 bool isResult(const string& move);
@@ -524,6 +525,7 @@ AnalysisResult sendGame(const Game& game) {
     }
     // Don't include the result.
     int numMoves = movelist.size() - 1;
+    const auto legalMoveCounts = annotate ? vector<int>{} : countLegalMoves(movelist, fenstring, chess960);
     // The string of moves that is gradually built up.
     string moves = "";
     bool white = true;
@@ -592,7 +594,7 @@ AnalysisResult sendGame(const Game& game) {
             if (annotate) {
                 playedMoveEvaluated = annotateMove(playedMove);
             } else {
-                playedMoveEvaluated = showEvaluationsForMove(playedMove, white);
+                playedMoveEvaluated = showEvaluationsForMove(playedMove, white, legalMoveCounts[moveCount]);
             }
 	    if(!playedMoveEvaluated) {
 		cerr << "Internal error: " << playedMove <<
@@ -687,8 +689,12 @@ bool haveEvaluationForMove(const string& move) {
  * given played move.
  * Return whether the played move was evaluated.
  */
-bool showEvaluationsForMove(const string &playedMove, bool white) {
-    cout << "<move>" << endl;
+bool showEvaluationsForMove(const string &playedMove, bool white, int legalMoves) {
+    cout << "<move";
+    if (legalMoves > 0) {
+        cout << " legalMoves=\"" << legalMoves << "\"";
+    }
+    cout << ">" << endl;
     cout << "<played>" << playedMove << "</played>" << endl;
 
     cout << "<white>";

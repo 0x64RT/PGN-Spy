@@ -27,6 +27,10 @@ def parsed_results(analysis):
     ]
 
 
+def legal_move_counts(analysis):
+    return [int(move.attrib["legalMoves"]) for move in ET.fromstring(analysis.stdout).findall("./game/analysis/move")]
+
+
 def main(prepare, converter, analyser, engine):
     standard_fen = "4k3/8/8/8/8/8/8/4K2R w K - 0 1"
     stationary_king_fen = "4k3/8/8/8/8/8/8/6KR w H - 0 1"
@@ -64,6 +68,15 @@ def main(prepare, converter, analyser, engine):
         expected = ["e1g1", "g1h1", "e1f1", "c8a8", "f1g1", "g1h1", "e1f1", "e1g1"]
         sides = ["1", "1", "1", "0", "1", "1", "1", "1"]
         assert parsed_results(result) == [[(move, side)] for move, side in zip(expected, sides)]
+        assert all(count > 1 for count in legal_move_counts(result))
+
+        one_reply = game("One legal reply", "1... Kg8 2. Kf6", fen="7k/8/6K1/8/8/8/8/7R b - - 0 1")
+        convert(one_reply)
+        result = analyse("--variations", "1")
+        assert result.returncode == 0, result.stderr
+        assert legal_move_counts(result) == [1, 19]
+        result = analyse("--variations", "1", "--whiteonly")
+        assert result.returncode == 0 and legal_move_counts(result) == [19], result.stderr
 
         untagged = game("Untagged Chess960 setup", "1. O-O", fen=stationary_king_fen)
         convert(untagged, "--untagged-chess960")
